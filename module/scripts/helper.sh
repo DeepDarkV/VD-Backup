@@ -503,28 +503,43 @@ sched_batt_level() {
   _sl="$(dumpsys battery 2>/dev/null | sed -n 's/.*level: \([0-9][0-9]*\).*/\1/p' | head -1)"
   case "$_sl" in ''|*[!0-9]*) printf '100' ;; *) printf '%s' "$_sl" ;; esac
 }
-# any thermal zone at/above its own critical/hot trip (or an 85C fallback)? Robust
-# across ROMs: unreadable/non-numeric zones are no constraint.
+# any thermal zone at/above its own limit? Robust across ROMs: unreadable/non-numeric zones
+# are no constraint. Same limits as worker.sh thermal_level(): hot/critical trip (85C fallback),
+# clamped to the hardware throttle ceiling from the virtual *trip* zones, 45C for the battery
+# sensors (exact battery|batt_temp types only; vbat is millivolts and batt_therm is a board NTC).
 sched_too_hot() {
+  _sh_hw=0
+  for _tz in /sys/class/thermal/thermal_zone*/temp; do
+    [ -r "$_tz" ] || continue
+    _tzd="${_tz%/temp}"
+    case "$(cat "$_tzd/type" 2>/dev/null)" in *trip*) : ;; *) continue ;; esac
+    _tzv="$(cat "$_tz" 2>/dev/null)"; case "$_tzv" in ''|*[!0-9]*) continue ;; esac
+    { [ "$_tzv" -ge 60000 ] && [ "$_tzv" -lt 120000 ]; } || continue
+    { [ "$_sh_hw" -eq 0 ] || [ "$_tzv" -lt "$_sh_hw" ]; } && _sh_hw="$_tzv"
+  done
   for _tz in /sys/class/thermal/thermal_zone*/temp; do
     [ -r "$_tz" ] || continue
     _tzv="$(cat "$_tz" 2>/dev/null)"; case "$_tzv" in ''|*[!0-9]*) continue ;; esac
-    # Ignore bogus sensors: a connector/USB NTC idles at a ~125C sentinel (not real heat), and
-    # nothing below 60C is an overheat however low its own trip sits.
-    { [ "$_tzv" -ge 120000 ] || [ "$_tzv" -lt 60000 ]; } && continue
-    _tzc=85000; _tzd="${_tz%/temp}"
-    # Virtual threshold zones (qualcomm cpu-hw-trip-0/1): "temp" mirrors the trip limit itself,
-    # not a sensor, and they only expose a passive trip, so the 85000 fallback below made this
-    # device look like 111% of its limit forever (every batch paused as HOT). Skip such zones.
-    case "$(cat "$_tzd/type" 2>/dev/null)" in *trip*) continue ;; esac
-    for _tp in "$_tzd"/trip_point_*_type; do
-      [ -r "$_tp" ] || continue
-      case "$(cat "$_tp" 2>/dev/null)" in
-        critical|hot)
-          _tpv="$(cat "${_tp%_type}_temp" 2>/dev/null)"
-          case "$_tpv" in ''|*[!0-9]*) ;; *) _tzc="$_tpv"; break ;; esac ;;
-      esac
-    done
+    _tzd="${_tz%/temp}"; _tzt="$(cat "$_tzd/type" 2>/dev/null)"
+    case "$_tzt" in *trip*) continue ;; esac
+    case "$_tzt" in
+      battery|batt_temp)
+        { [ "$_tzv" -ge 20000 ] && [ "$_tzv" -lt 70000 ]; } || continue
+        _tzc=45000 ;;
+      *)
+        { [ "$_tzv" -ge 120000 ] || [ "$_tzv" -lt 60000 ]; } && continue
+        _tzc=85000
+        for _tp in "$_tzd"/trip_point_*_type; do
+          [ -r "$_tp" ] || continue
+          case "$(cat "$_tp" 2>/dev/null)" in
+            critical|hot)
+              _tpv="$(cat "${_tp%_type}_temp" 2>/dev/null)"
+              case "$_tpv" in ''|*[!0-9]*) ;; *) _tzc="$_tpv"; break ;; esac ;;
+          esac
+        done ;;
+    esac
+    [ "$_tzc" -gt 0 ] || continue
+    if [ "$_sh_hw" -gt 0 ] && [ "$_tzc" -gt "$_sh_hw" ]; then _tzc="$_sh_hw"; fi
     [ "$_tzv" -ge "$_tzc" ] && return 0
   done
   return 1

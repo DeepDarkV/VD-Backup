@@ -3,17 +3,30 @@
 Personal fork of [VD171/VD-Backup](https://github.com/VD171/VD-Backup) (base: upstream `main` at
 `12b0c3d`, v1.30 / versionCode 103000). Changes on top of upstream:
 
-## 1. Thermal governor: ignore virtual threshold zones
+## 1. Thermal governor: works on devices whose trip points are above the kernel's throttle ceiling
 
-`module/scripts/worker.sh` (`thermal_level`) and `module/scripts/helper.sh` (`sched_too_hot`) read every
-`/sys/class/thermal/thermal_zone*/temp` and compare it against the zone's `hot`/`critical` trip (or a
-85 °C fallback). Devices whose kernel exposes the Qualcomm threshold zones `cpu-hw-trip-0/1`
-(`type=cpu-hw-trip-0`, only a `passive` trip at 95000, and `temp` permanently reads 95000 — the limit
-itself, not a sensor) were read as 95000/85000 = 111 % → `hot` forever. Every batch backup paused with
-"thermal: HOT, pausing batch to cool", even at 40 °C battery / 60 °C CPU.
+Original code read every `/sys/class/thermal/thermal_zone*/temp` and compared it against the zone's
+`hot`/`critical` trip point (85 °C fallback when it has none). On the Xiaomi 17 (SM8850) that never
+worked, for three reasons:
 
-Fix: skip zones whose `type` contains `trip` (virtual threshold zones, not sensors). Real zones keep the
-original 90 % / 100 % thresholds and the passive-only 85 °C fallback unchanged.
+- virtual `cpu-hw-trip-0/1` zones (`temp` mirrors their 95000 trip, passive only) were judged against
+  the 85 °C fallback → 111 % → "hot" forever (fixed in commit 1);
+- once those were skipped, the real SoC zones all declare `hot` = 125 °C, but the kernel throttles at
+  the 95 °C hardware trip, and readings ≥ 120 °C are filtered as sentinels — so the ratio could never
+  reach the 100 % "hot" threshold (only "warm" at ≥ 112.5 °C), i.e. protection never fired during a
+  real heavy run (CPU 67–70 °C, battery 45–46 °C, load 10, no pause);
+- the battery sensors (`battery`, `batt_temp`) read 30–46 °C and were dropped by the `< 60 °C` floor
+  meant for SoC sensors.
+
+Fix: `thermal_level()` (worker.sh) and `sched_too_hot()` (helper.sh) now:
+
+- pass 1 reads the hardware throttle ceiling from the virtual `*trip*` zones (95000 here);
+- pass 2 still skips `*trip*` zones as sensors, but clamps each real zone's limit to that ceiling
+  (CPU/GPU warn at 90 % = 85.5 °C, pause at 95 °C);
+- the battery sensors (exact `battery` / `batt_temp` types) get a fixed 45 °C limit (`vbat` is
+  millivolts and `batt_therm` is a board NTC — both excluded);
+- everything else unchanged: hot/critical trip or 85 °C fallback, 90 % warm / 100 % hot, upstream
+  sentinel filters (≥ 120 °C, < 60 °C for SoC zones).
 
 ## 2. Local-first batches when "Keep a local copy" is on
 
@@ -41,7 +54,7 @@ Progress during phase 2 reuses the batch `n/of` fields for the transfer queue (k
 
 ## Fork hygiene
 
-- `module/module.prop`: version `v1.30-ddv1`, fork description, `updateJson` removed so the upstream
+- `module/module.prop`: version `v1.30-ddv2`, fork description, `updateJson` removed so the upstream
   auto-update feed cannot silently replace the fork's scripts.
 - Files touched: `module/scripts/worker.sh`, `module/scripts/helper.sh`, `module/module.prop`,
   `FORK-CHANGES.md`.
