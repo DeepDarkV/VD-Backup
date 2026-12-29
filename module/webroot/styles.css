@@ -1,0 +1,768 @@
+/*
+ * ======================================================================
+ *  VD BACKUP  ::  root backup & restore, no grant prompt
+ *  Full app/data backup & restore as root: KernelSU/APatch/Magisk WebUI.
+ *
+ *  Copyright (C) 2026  VD171
+ *  SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ *  Free software under the GNU AGPL v3 or later. NETWORK COPYLEFT: run a
+ *  modified version, even as a service, and you MUST offer its source.
+ *
+ *  Site           : https://vd171.ru
+ *  Site           : https://vd.priv8.ru
+ *  Site           : https://vd171.github.io/VD-Modules/
+ *  Source         : https://github.com/VD171/VD-Backup
+ *  GitHub         : @VD171 https://github.com/VD171
+ *  XDA-Developers : @VD171 https://xdaforums.com/m/vd171.4699873/
+ *  XDA thread     : https://xdaforums.com/t/VD-Backup.4807267/
+ *  Telegram       : @VD_Priv8 https://t.me/VD_Priv8
+ *  Channel        : @Priv8_VD https://t.me/Priv8_VD
+ *  Discord        : @VD.Priv8 https://discord.com/users/1296831918989639721
+ *  E-mail         : vd.priv8@pm.me
+ * ======================================================================
+ */
+
+/* The shared theme tokens (palette, 3-state theme, interface scale) and the VDLU
+   widget bridge live in the vendored theme.css, loaded before this file. This tool
+   only aliases those neutral tokens to its two domain names: backup is green,
+   restore is red. The aliases are through var(), so they follow the active theme. */
+:root {
+  --backup: var(--accent);  --backup-ink: var(--accent-ink);
+  --restore: var(--danger);
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+/* Controls behave like app controls: a long press on a tab, button or tappable row no longer
+   starts a text selection or the link/callout menu, and taps skip the double-tap-zoom wait.
+   Text in rows, notices and dialogs stays selectable. */
+.tabs, .tab, .btn, .icon-btn, .row.tappable .name, .row.tappable .pkg, summary.section-head {
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+button, .tab, .row.tappable, summary, input[type="checkbox"] { touch-action: manipulation; }
+html, body { margin: 0; }
+/* The body base (background, text colour, font-family [Poppins], interface-scale
+   zoom and bottom padding) comes from the vendored theme.css. */
+
+/* ---- header ---- */
+.topbar {
+  position: sticky; top: 0; z-index: 30;
+  display: flex; align-items: center; gap: 12px;
+  padding: 14px 16px calc(14px) 16px;
+  padding-top: calc(14px + env(safe-area-inset-top));
+  /* opaque, no backdrop-filter: a blur under a sticky bar re-composites everything that
+     scrolls beneath it every frame, which is what made scrolling stutter in the WebView */
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.topbar .logo { width: 38px; height: 38px; border-radius: 10px; flex: none; }
+.brand { display: flex; flex-direction: row; align-items: baseline; gap: 9px; line-height: 1.1; min-width: 0; }
+.topbar h1 { font-size: 20px; margin: 0; font-weight: 800; letter-spacing: -.02em; }
+.topbar .ver {
+  font-size: 12px; font-weight: 700; color: var(--backup);
+  background: color-mix(in srgb, var(--backup) 16%, transparent);
+  border-radius: var(--r-pill); padding: 1px 9px; flex: none;
+}
+.topbar .spacer { margin-inline-start: auto; }
+.icon-btn {
+  width: 42px; height: 42px; flex: none; display: grid; place-items: center;
+  border: 1px solid var(--line); background: var(--surface); color: var(--text);
+  border-radius: 12px; cursor: pointer; font-size: 19px;
+}
+.icon-btn:active { transform: scale(.94); }
+
+/* ---- content ---- */
+main { padding: var(--pad-main); max-width: 760px; margin: 0 auto; }
+.panel { display: none; animation: fade .18s ease both; }
+.panel.active { display: block; }
+@keyframes fade { from { opacity: 0; transform: translateY(4px); } }
+.panel > h2 { font-size: 15px; font-weight: 700; color: var(--accent); margin: 18px 2px 10px; }
+.panel > h2:first-child { margin-top: 2px; }
+
+.toolbar { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+#search {
+  flex: 1; background: var(--surface); border: 1px solid var(--line); color: var(--text);
+  border-radius: 13px; padding: 13px 15px; font-size: 16px; min-height: var(--tap);
+}
+#search::placeholder { color: var(--faint); }
+
+/* ---- lists & rows (app cards) ---- */
+.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--gap); }
+.row {
+  display: flex; align-items: center; gap: 13px; padding: var(--pad-row);
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--r);
+}
+.row .grow { flex: 1; min-width: 0; }
+/* a long button label moves to its own line instead of squeezing the name out of the row */
+.row { flex-wrap: wrap; }
+.row > .grow { flex: 1 1 110px; }
+.row > .btn { margin-inline-start: auto; }
+.row .name { font-weight: 650; font-size: 16px; }
+.row .pkg, .row .sub { color: var(--muted); font-size: 13px; }
+.row .pkg, .row .name, .row .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .app-ic { width: 40px; height: 40px; border-radius: 10px; flex: none; background: var(--surface-2);
+  display: grid; place-items: center; font-weight: 800; color: var(--silver); font-size: 17px; }
+.row.tappable { cursor: pointer; transition: background .12s, border-color .12s; }
+.row.tappable:active { background: var(--surface-2); border-color: var(--accent); }
+/* pill badge: one component, recoloured by a status modifier via --bc. The default
+   is the accent; .ok/.info/.warn/.err map onto the semantic status scale (--ok reuses
+   the backup green, --err the restore red). Works in rows, cards and dialogs alike. */
+.badge { --bc: var(--accent); display: inline-flex; align-items: center; gap: 5px;
+  font-size: 12px; font-weight: 700; line-height: 1.5; color: var(--bc);
+  border: 1px solid color-mix(in srgb, var(--bc) 45%, var(--line)); border-radius: var(--r-pill);
+  padding: 1px 9px; background: color-mix(in srgb, var(--bc) 12%, transparent); }
+.badge.ok { --bc: var(--ok); }
+.badge.info { --bc: var(--info); }
+.badge.warn { --bc: var(--warn); }
+.badge.err { --bc: var(--err); }
+.badge .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--bc); flex: none; }
+.row .badge { margin-bottom: 5px; }
+.tags-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.tags-add { display: flex; gap: 8px; margin-top: 8px; }
+.tags-add input { flex: 1 1 auto; min-width: 0; }
+.tag-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 700;
+  line-height: 1.5; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+  border-radius: var(--r-pill); padding: 1px 4px 1px 9px; background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.tag-chip button { border: 0; background: none; color: inherit; cursor: pointer; font-size: 15px;
+  line-height: 1; padding: 0 3px; border-radius: 50%; opacity: .75; }
+.tag-chip button:hover { opacity: 1; }
+.row .tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.row .tags .tag-chip { padding: 0 8px; }
+.tag-filter { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 16px 6px; }
+.tag-filter[hidden] { display: none; }
+.tag-filter-chip { font-size: 13px; font-weight: 700; line-height: 1.6; padding: 3px 13px;
+  border-radius: var(--r-pill); cursor: pointer; color: var(--muted);
+  background: var(--surface); border: 1px solid var(--line); }
+.tag-filter-chip.on { color: var(--accent); border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 22%, transparent); }
+/* per-backup name + tags editor in the details modal */
+.info-note { display: flex; flex-direction: column; gap: 8px; margin: 12px 0 4px; }
+.info-note input { width: 100%; box-sizing: border-box; background: var(--surface);
+  border: 1px solid var(--line); color: var(--text); border-radius: var(--r-sm); padding: 9px 11px; font-size: 14px; }
+.info-note input::placeholder { color: var(--faint); }
+.vol-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 10px; }
+.vol-chip { font-size: 12px; font-weight: 600; color: var(--accent); cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: var(--r-pill);
+  padding: 4px 11px; background: color-mix(in srgb, var(--accent) 12%, transparent); max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vol-chip:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+.checks { display: flex; flex-direction: column; gap: 2px; }
+.checks label { display: flex; align-items: center; gap: 12px; padding: 11px 4px; font-size: 16px; cursor: pointer; }
+.checks label + label { border-top: 1px solid var(--line); }
+.checks input { width: 24px; height: 24px; min-height: 0; flex: none; accent-color: var(--backup); }
+.checks input[type="radio"] { width: 18px; height: 18px; }
+.checks label span { flex: 1; min-width: 0; }
+.info-body { display: flex; flex-direction: column; gap: 8px; max-height: 60vh; overflow: auto; }
+.info-body .kv { display: flex; gap: 10px; font-size: 14px; }
+.info-body .kv .k { color: var(--muted); flex: none; min-width: 38%; }
+.info-body .kv .v { color: var(--text); word-break: break-word; }
+
+/* ---- buttons ---- */
+button { cursor: pointer; font-family: inherit; }
+.btn, #refresh {
+  min-height: var(--tap); padding: 6px 18px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  background: var(--surface); border: 1px solid var(--line-strong); color: var(--text);
+  border-radius: 13px; font-size: 15px; font-weight: 650; max-width: 100%; line-height: 1.25; text-align: center;
+}
+.btn:active, #refresh:active { transform: scale(.97); }
+.btn.go, .btn.backup { background: var(--backup); border-color: var(--backup); color: var(--backup-ink); }
+.btn.danger, .btn.restore { background: transparent; border-color: var(--restore); color: var(--restore); }
+.btn.small { min-height: 42px; padding: 5px 14px; font-size: 14px; }
+.btn.block { width: 100%; }
+#tg-backups-open, #rc-backups-open { margin-top: 10px; margin-inline-end: 8px; }
+.links + .btn { margin-top: 10px; }
+.row .btn.small { flex: none; }
+
+/* ---- forms ---- */
+.field { margin: 14px 0; display: flex; flex-direction: column; gap: 8px; }
+.field > label { font-size: 15px; font-weight: 600; }
+.field input:not([type=radio]):not([type=checkbox]), .field select, .field textarea, .modal-card input:not([type=checkbox]):not([type=radio]) {
+  background: var(--surface); border: 1px solid var(--line); color: var(--text);
+  border-radius: 13px; padding: 13px 15px; font-size: 16px; min-height: var(--tap);
+  font-family: inherit; width: 100%;
+}
+.field textarea { min-height: 84px; resize: vertical; }
+.field input::placeholder, .field textarea::placeholder { color: var(--faint); }
+/* the picker search box sits outside a .field (Excluded apps) as well as inside one
+   (Schedule), so style it directly to match every other input in both places. */
+.picker-search {
+  background: var(--surface); border: 1px solid var(--line); color: var(--text);
+  border-radius: 13px; padding: 13px 15px; font-size: 16px; min-height: var(--tap);
+  font-family: inherit; width: 100%; margin: 8px 0 0; -webkit-appearance: none; appearance: none;
+}
+.picker-search::placeholder { color: var(--faint); }
+.check { flex-direction: row; align-items: center; gap: 12px; }
+.check input[type=checkbox]:not(.switch) { width: 24px; height: 24px; min-height: 0; accent-color: var(--backup); flex: none; }
+.check span { font-weight: 500; font-size: 16px; }
+.muted { color: var(--muted); font-size: 14px; }
+.pkg { color: var(--muted); font-size: 13px; word-break: break-all; }
+#set-save, #set-status { margin-top: 10px; }
+#set-status:not(:empty) { padding: 10px 2px; }
+
+/* grouped settings block */
+.card {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--r); padding: 4px var(--pad-card); margin-bottom: 14px;
+}
+.card .field { border-top: 1px solid var(--line); }
+.card .field:first-child { border-top: 0; }
+
+/* ---- bottom navigation (app-like) ---- */
+.tabs {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+  display: flex; gap: 2px; padding: 6px 8px; overflow-x: auto; scrollbar-width: none;
+  padding-bottom: calc(6px + env(safe-area-inset-bottom));
+  background: var(--bg);   /* opaque, no backdrop-filter (see .topbar) */
+  border-top: 1px solid var(--line);
+}
+.tabs::-webkit-scrollbar { display: none; }
+.tab {
+  flex: 1 0 auto; min-width: 60px; display: flex; flex-direction: column; align-items: center; gap: 3px;
+  background: transparent; border: 0; color: var(--faint);
+  padding: 7px 2px 5px; border-radius: 12px; font-size: 11px; font-weight: 650;
+}
+.tab svg { width: 24px; height: 24px; stroke: currentColor; fill: none; stroke-width: 1.9; }
+.tab.active { color: var(--accent); }
+.tab.active svg { stroke: var(--accent); }
+
+/* ---- notice / badges ---- */
+.notice {
+  border: 1px solid var(--line-strong); border-radius: var(--r); padding: 14px;
+  background: var(--surface-2); margin: 14px 0; display: flex; flex-direction: column; gap: 9px;
+}
+.notice.warn { border-color: color-mix(in srgb, var(--restore) 60%, var(--line));
+  background: color-mix(in srgb, var(--restore) 10%, var(--surface)); }
+.notice .notice-toggle { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }
+.notice .notice-toggle input { width: 24px; height: 24px; accent-color: var(--restore); flex: none; }
+.tag {
+  margin-inline-start: auto; font-size: 12px; font-weight: 700; color: var(--muted);
+  border: 1px solid var(--line-strong); border-radius: var(--r-pill); padding: 2px 10px;
+}
+.notice.warn .tag { color: var(--restore); border-color: var(--restore); }
+.notice .notice-msg { color: var(--text); font-size: 14px; line-height: 1.55; }
+#companion-hma { border-color: color-mix(in srgb, var(--backup) 55%, var(--line));
+  background: color-mix(in srgb, var(--backup) 10%, var(--surface)); }
+#companion-hma .notice-toggle { color: var(--backup); }
+#companion-hma .tag { color: var(--backup); border-color: var(--backup); }
+
+/* ---- running operations ---- */
+.ops {
+  position: fixed; left: 12px; right: 12px; z-index: 35;
+  bottom: calc(var(--tap) + 22px + env(safe-area-inset-bottom));
+  background: var(--surface); border: 1px solid var(--line-strong);
+  border-radius: var(--r); padding: 14px; box-shadow: var(--shadow);
+  max-width: 736px; margin: 0 auto;
+}
+/* the hidden attribute must always win: several toggled elements carry a class
+   (.notice/.toolbar/.bento/...) whose display rule would otherwise beat [hidden]
+   and leak an empty bar or a stale notice onto the screen. One global rule fixes
+   it everywhere (the per-element [hidden] rules below are now belt-and-suspenders). */
+[hidden] { display: none !important; }
+.ops[hidden] { display: none; }
+.bar { height: 9px; background: var(--line); border-radius: 6px; overflow: hidden; margin-top: 10px; }
+.bar > i { display: block; height: 100%; width: 0; border-radius: 6px;
+  background: linear-gradient(90deg, var(--backup), var(--accent)); transition: width .3s ease; }
+.op-sub { color: var(--muted); font-size: 13px; margin-top: 8px;
+  /* the current item is a package name (long, unbroken, e.g. com.google.android.apps.docs):
+     break it so the line wraps inside the op-card instead of overflowing its container. */
+  overflow-wrap: anywhere; word-break: break-word; }
+.op-sub[hidden] { display: none; }
+.op-cancel { margin-top: 10px; }
+/* #ops: download-manager stack of live-op cards (trackOp). Newest expanded; older collapse to a
+   one-line summary (label + progress + × close); a badge shows the count when more than one runs.
+   #ops keeps the floating-panel position from .ops (fixed, bottom); it must NOT set its own
+   position (an earlier #ops{position:relative} overrode .ops and dropped the panel inline at the
+   page bottom). .ops's fixed is also the positioning context the count badge anchors to. */
+.op-card { background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-top: 8px; }
+.op-card:first-child { margin-top: 0; }
+.op-card.collapsed { display: flex; align-items: center; gap: 10px; padding: 8px 12px; opacity: .9; }
+.op-card.collapsed .op-label { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+.op-card.collapsed .bar { flex: 1; margin-top: 0; }
+.op-card.collapsed .op-sub { display: none; }
+.op-card.collapsed .op-cancel { flex: none; margin-top: 0; padding: 2px 9px; font-size: 0; line-height: 1; }
+.op-card.collapsed .op-cancel::after { content: "\00d7"; font-size: 18px; }
+/* the per-app failure list on a partial batch (which apps failed + why). */
+.op-skipped { margin-top: 6px; font-size: 12px; color: var(--muted); }
+.op-warn { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; font-size: 12px; line-height: 1.45; color: var(--warn); }
+.grp-lab { margin-top: 16px; margin-bottom: 6px; font-weight: 650; font-size: 14px; }
+.ks-backend { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; font-size: 14px; }
+.ks-backend code { color: var(--text); font-family: 'Roboto Mono', ui-monospace, monospace; font-size: 12.5px; word-break: break-all; text-align: right; }
+.op-failed { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; max-height: 40vh; overflow-y: auto; }
+.op-failed-h { font-size: 13px; font-weight: 650; color: var(--muted); margin-bottom: 6px; }
+.op-failed-row { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; padding: 3px 0; }
+.op-failed-pkg { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.op-failed-why { color: var(--muted); flex: 0 0 auto; text-align: right; white-space: nowrap; }
+#ops.multi::before { content: attr(data-count); position: absolute; top: -7px; right: 8px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: var(--accent-ink); font-weight: 700; font-size: 11px; line-height: 18px; text-align: center; z-index: 2; }
+
+/* ---- modal (floating, centered) ---- */
+.inline-chk { display: inline-flex; align-items: center; gap: 8px; }
+.modal { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 60; display: flex; align-items: center;
+  justify-content: center; background: rgba(2,6,16,.72);
+  padding: calc(20px + env(safe-area-inset-top)) 20px calc(20px + env(safe-area-inset-bottom)); }
+.modal[hidden] { display: none; }
+/* an open dialog keeps the scroll to itself: the page behind must not move */
+html:has(.modal:not([hidden])) { overflow: hidden; }
+/* the generic confirm/alert always opens on top of another modal (e.g. delete from
+   the backup-info dialog), so it must stack above every other modal. */
+#msg-modal { z-index: 70; }
+.modal-card {
+  width: 100%; max-width: 440px; overflow: auto; overscroll-behavior: contain;
+  /* 86vh is a hard fallback so the card fits even where the webview reports no
+     safe-area insets; the inset calc tightens it further where they are reported. */
+  max-height: min(86vh, calc(100vh - 40px - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
+  display: flex; flex-direction: column; gap: 12px;
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 20px; padding: 20px;
+  box-shadow: 0 24px 60px rgba(0,0,0,.5), var(--shadow);
+  animation: pop .18s cubic-bezier(.2,.9,.3,1) both;
+}
+@keyframes pop { from { transform: scale(.94); opacity: 0; } }
+.modal-card .modal-title { font-weight: 800; font-size: 18px; }
+.modal-card .modal-msg { color: var(--muted); font-size: 14px; }
+.modal-card .modal-err { color: var(--restore); font-size: 14px; }
+.modal-card .modal-err:empty { display: none; }
+@keyframes needsack { 0%, 100% { box-shadow: 0 0 0 0 transparent; } 30%, 70% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--restore) 45%, transparent); } }
+.notice.warn.needsack { border-color: var(--restore); animation: needsack .5s var(--ease, ease) 2; }
+.modal-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: stretch; margin-top: 2px; }
+.modal-actions .btn { flex: 1 1 auto; min-width: 0; }
+/* the per-app items + tags dialog is the tallest; its title and actions stay put while
+   the middle (items + tag editor) scrolls, so the dialog never grows past the screen. */
+#appitems-modal .modal-card { overflow: hidden; }
+#appitems-modal .modal-scroll { display: flex; flex-direction: column; gap: 12px;
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+
+/* ---- about ---- */
+.about-hero { display: flex; align-items: center; gap: 14px; margin: 6px 0 18px; }
+.about-hero img { width: 60px; height: 60px; border-radius: 15px; }
+.about-hero .n { font-size: 24px; font-weight: 800; letter-spacing: -.02em; }
+.about-hero .v { color: var(--muted); font-size: 14px; margin-top: 2px; }
+.about p { color: var(--muted); font-size: 15px; line-height: 1.6; }
+.links { display: flex; flex-direction: column; gap: 0; }
+.links a {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  min-height: var(--tap); padding: 12px 16px; color: var(--text); text-decoration: none;
+  background: var(--surface); border: 1px solid var(--line); flex-wrap: wrap;
+}
+.links a:first-child { border-radius: var(--r) var(--r) 0 0; }
+.links a:last-child { border-radius: 0 0 var(--r) var(--r); }
+.links a + a { border-top: 0; }
+.links a .k { font-weight: 600; }
+.links a .val { color: var(--muted); font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
+.links.stack a { flex-direction: column; flex-wrap: nowrap; align-items: flex-start; gap: 3px; }
+/* addresses and handles read left to right in every language */
+.links:not(.stack) a .val { direction: ltr; unicode-bidi: isolate; }
+.links.stack a .val { font-size: 13px; line-height: 1.45; white-space: normal; }
+.about .foot { color: var(--faint); font-size: 13px; text-align: center; margin-top: 18px; line-height: 1.6; }
+
+/* batch selection + activity log (Wave 4) */
+.batchbar { align-items: center; }
+.row.sel { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+/* custom select box: a rounded Material-style checkbox (no native "Windows" look),
+   filling with the accent and drawing an animated check when selected. */
+.row .selbox {
+  -webkit-appearance: none; appearance: none; margin: 0 4px 0 2px; flex: none;
+  align-self: center; width: 24px; height: 24px; min-height: 0; padding: 0;
+  border-radius: 8px; cursor: pointer; position: relative;
+  border: 2px solid var(--line-strong); background: var(--surface-2);
+  transition: background .18s var(--ease, ease), border-color .18s var(--ease, ease), transform .1s var(--ease, ease), box-shadow .18s var(--ease, ease);
+}
+@media (hover: hover) { .row .selbox:hover { border-color: var(--accent); } }
+.row .selbox:active { transform: scale(.88); }
+.row .selbox:checked { background: var(--accent); border-color: var(--accent); box-shadow: 0 2px 8px -2px color-mix(in srgb, var(--accent) 60%, transparent); }
+.row .selbox:checked::after {
+  content: ""; position: absolute; left: 7px; top: 3px; width: 6px; height: 11px;
+  border: solid var(--backup-ink); border-width: 0 2.5px 2.5px 0;
+  transform: rotate(45deg); transform-origin: center;
+  animation: selcheck .18s var(--ease, ease) both;
+}
+.row .selbox:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@keyframes selcheck { from { opacity: 0; transform: rotate(45deg) scale(.5); } to { opacity: 1; transform: rotate(45deg) scale(1); } }
+#log-list .row { display: block; }
+#log-list .row .op { font-weight: 650; }
+#log-list .row .when { color: var(--muted); font-size: 12px; }
+#log-list .row .ref { color: var(--muted); font-size: 12px; word-break: break-all; }
+
+/* schedule gating: weekday toggles + gate badges on each job row (Wave 2) */
+.daytoggles { display: flex; flex-wrap: wrap; gap: 6px; }
+.daytoggle {
+  flex: 1 0 auto; min-width: 44px; min-height: 42px; padding: 0 10px;
+  background: var(--surface); border: 1px solid var(--line-strong); color: var(--muted);
+  border-radius: var(--r-sm); font-size: 14px; font-weight: 650;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease), transform .08s var(--ease);
+}
+.daytoggle.on { background: color-mix(in srgb, var(--accent) 16%, var(--surface)); border-color: var(--accent); color: var(--accent); }
+.daytoggle:active { transform: scale(.96); }
+.row .gates { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.row .gates .badge { margin-bottom: 0; }
+
+/* schedule app picker: a scrollable, searchable list of tall tappable rows with a
+   tick box (reusing .row + .selbox). Density-scaled via --tap, so the list grows
+   with the Interface scale setting like the rest of the UI. */
+.picker-count { margin: 2px 2px 0; }
+.picker-list { max-height: calc(var(--tap) * 6); overflow-y: auto; -webkit-overflow-scrolling: touch;
+  padding: 2px; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.picker-list::-webkit-scrollbar { width: 6px; }
+.picker-list::-webkit-scrollbar-track { background: transparent; }
+.picker-list::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: var(--r-pill); }
+
+/* provenance manifest viewer (supply-chain audit) */
+.codebox { max-height: 50vh; overflow: auto; background: var(--surface-2); border-radius: 10px;
+  padding: 12px; font-family: 'Roboto Mono', ui-monospace, monospace; font-size: 12px; line-height: 1.5;
+  white-space: pre; color: var(--text); margin: 0; }
+
+/* accent-colour picker (Settings): the reset control comes first, then the
+   swatches in one horizontal row that does NOT wrap; it scrolls sideways
+   (swipe on touch) with a thin/low-profile scrollbar, so more colours are a
+   swipe away rather than pushed onto a second line. */
+.swatches { display: flex; flex-wrap: nowrap; gap: 8px; align-items: center;
+  overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent; padding-bottom: 3px; }
+.swatches::-webkit-scrollbar { height: 4px; }
+.swatches::-webkit-scrollbar-track { background: transparent; }
+.swatches::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: var(--r-pill); }
+.swatches .swatch { width: 32px; height: 32px; min-height: 32px; padding: 0; border-radius: 50%;
+  border: 2px solid var(--border, rgba(255,255,255,.15)); cursor: pointer; flex: none; }
+.swatches .swatch:active { transform: scale(.92); }
+.swatches .swatch-custom { -webkit-appearance: none; appearance: none; background: none; overflow: hidden; }
+.swatches .swatch-custom::-webkit-color-swatch-wrapper { padding: 0; }
+.swatches .swatch-custom::-webkit-color-swatch { border: none; border-radius: 50%; }
+.swatches .swatch-reset { background: var(--surface-2); color: var(--muted); font-size: 18px; line-height: 1; }
+
+/* ---- Material-leaning polish (additive): tiered elevation, state layers,
+   motion tokens, a Material-3 tab indicator, and visible keyboard focus.
+   Keeps the existing tokens, shapes and light/dark theming untouched. ---- */
+:root {
+  --ease: cubic-bezier(.2, 0, 0, 1);
+  --dur: .2s;
+  --elev-1: 0 1px 2px rgba(0,0,0,.30), 0 1px 3px 1px rgba(0,0,0,.14);
+  --elev-2: 0 1px 2px rgba(0,0,0,.30), 0 2px 6px 2px rgba(0,0,0,.14);
+}
+html[data-theme="light"] {
+  --elev-1: 0 1px 2px rgba(20,40,80,.12), 0 1px 3px 1px rgba(20,40,80,.07);
+  --elev-2: 0 1px 2px rgba(20,40,80,.14), 0 2px 8px 2px rgba(20,40,80,.10);
+}
+@media (prefers-color-scheme: light) {
+  html[data-theme="auto"] {
+    --elev-1: 0 1px 2px rgba(20,40,80,.12), 0 1px 3px 1px rgba(20,40,80,.07);
+    --elev-2: 0 1px 2px rgba(20,40,80,.14), 0 2px 8px 2px rgba(20,40,80,.10);
+  }
+}
+
+/* cards and filled primary buttons sit on a subtle resting elevation */
+.card { box-shadow: var(--elev-1); }
+.btn.go, .btn.backup { box-shadow: var(--elev-1); transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), transform .08s var(--ease); }
+.btn.go:hover, .btn.backup:hover { box-shadow: var(--elev-2); }
+
+/* tappable rows: smooth motion + a gentle lift on hover (desktop/pointer) */
+.row.tappable { transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), transform .09s var(--ease); }
+@media (hover: hover) { .row.tappable:hover { box-shadow: var(--elev-1); border-color: var(--line-strong); } }
+
+/* Material-3 style tab indicator: a soft pill behind the active destination */
+.tab { transition: color var(--dur) var(--ease), background var(--dur) var(--ease); border-radius: var(--r-sm); }
+.tab.active { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+
+/* visible keyboard focus (accessibility + Material state) */
+.btn:focus-visible, .tab:focus-visible, input:focus-visible, select:focus-visible,
+textarea:focus-visible, a:focus-visible, .row.tappable:focus-visible, .swatch:focus-visible,
+.daytoggle:focus-visible, .vol-chip:focus-visible, .tag-filter-chip:focus-visible, .tag-chip button:focus-visible,
+.adb-twisty:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+}
+
+/* ---- refinement (additive): section-head chips, tap-to-copy InfoRows, a
+   copy toast, and a dismissible update banner. All lean on the existing tokens,
+   shapes and the semantic status scale; nothing here redefines the identity. ---- */
+
+/* section header: a small leading icon chip + the title, so each section reads at a
+   glance. Self-sufficient (also styles card-nested headers the panel rule misses). */
+.section-head { display: flex; align-items: center; gap: 10px;
+  font-size: 15px; font-weight: 700; color: var(--accent); margin: 18px 2px 10px; }
+.section-head .sh-ic { width: 28px; height: 28px; flex: none; display: grid; place-items: center;
+  border-radius: 9px; color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line)); }
+.section-head .sh-ic svg { width: 17px; height: 17px; stroke: currentColor; fill: none;
+  stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.section-head .sh-t { flex: 1; min-width: 0; }
+
+/* a short run of badges used as a scannable summary (e.g. atop backup details) */
+.badge-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
+.info-body .kv-head { font-weight: 700; color: var(--muted); font-size: 12px; margin-top: 8px; }
+
+/* tap-to-copy InfoRow: a monospace technical value (hash, fingerprint, path) with a
+   subtle copy affordance. Clicking (or Enter/Space) copies and flashes a toast. */
+.kv.copyable { cursor: pointer; border-radius: 9px; padding: 4px 6px; margin: 0 -6px;
+  transition: background var(--dur) var(--ease); }
+@media (hover: hover) { .kv.copyable:hover { background: var(--surface-2); } }
+.kv.copyable:active { background: var(--surface-2); }
+.kv.copyable .v { font-family: 'Roboto Mono', ui-monospace, monospace; font-size: 12.5px;
+  display: inline-flex; align-items: center; gap: 7px; word-break: break-all; }
+.kv.copyable .v .cp-ic { flex: none; color: var(--muted); display: inline-grid; place-items: center; }
+.kv.copyable .v .cp-ic svg { width: 14px; height: 14px; stroke: currentColor; fill: none;
+  stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.kv.copyable:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* brief "Copied" confirmation; floats above dialogs */
+.copy-toast { position: fixed; left: 50%; transform: translateX(-50%) translateY(6px);
+  bottom: calc(var(--tap) + 44px + env(safe-area-inset-bottom));
+  background: var(--surface-2); color: var(--text); border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill); padding: 9px 16px; font-size: 13px; font-weight: 650;
+  box-shadow: var(--shadow); z-index: 80; opacity: 0; pointer-events: none;
+  transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease); }
+.copy-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+/* dismissible update banner (About): informational, calm-blue, button-triggered */
+.banner { display: none; align-items: flex-start; gap: 12px; margin: 14px 0;
+  border: 1px solid color-mix(in srgb, var(--info) 55%, var(--line));
+  background: color-mix(in srgb, var(--info) 10%, var(--surface));
+  border-radius: var(--r); padding: 14px; box-shadow: var(--elev-1); }
+.banner.show { display: flex; }
+.banner .banner-ic { color: var(--info); flex: none; display: grid; place-items: center; }
+.banner .banner-ic svg { width: 22px; height: 22px; stroke: currentColor; fill: none;
+  stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.banner .banner-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.banner .banner-title { font-weight: 700; font-size: 15px; color: var(--text); }
+.banner .banner-msg { color: var(--muted); font-size: 13px; line-height: 1.55; white-space: pre-line; }
+.banner .banner-x { flex: none; background: transparent; border: 0; color: var(--muted);
+  font-size: 20px; line-height: 1; width: 32px; height: 32px; border-radius: 8px; }
+.banner .banner-x:active { transform: scale(.92); }
+
+/* ---- UI density / scale (Settings): scales the key metrics proportionally so
+   the interface fits denser or larger screens. Default keeps
+   the current look exactly; Compact ~0.82x, Large ~1.15x. Accessibility floor:
+   Compact tap targets stay >= 40px and text legible; focus rings are untouched.
+   Density is theme-independent, so it overrides the sizing tokens here, never in
+   the colour/theme blocks. ---- */
+html[data-density="compact"] {
+  --tap: 42px; --r: 13px; --r-sm: 9px;
+  --fs: 15px; --gap: 7px; --pad-main: 12px; --pad-row: 10px; --pad-card: 12px;
+}
+html[data-density="large"] {
+  --tap: 58px; --r: 19px; --r-sm: 13px;
+  --fs: 18px; --gap: 13px; --pad-main: 20px; --pad-row: 17px; --pad-card: 19px;
+}
+
+/* ---- bento overview (home): a compact grid of stat tiles + a segmented storage
+   bar at the top of the home view. Additive and self-hiding (JS clears [hidden]
+   only when the overview verb answers), so a broken/empty state never shows.
+   Reuses the card tokens and --accent; scales with the density setting. ---- */
+.bento { display: flex; flex-direction: column; gap: 10px; margin-bottom: var(--gap); }
+.bento[hidden] { display: none; }
+.bento-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.tile {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--r);
+  padding: 12px 10px; display: flex; flex-direction: column; gap: 2px;
+  box-shadow: var(--elev-1); min-width: 0;
+}
+.tile .tile-n { font-size: 22px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1; color: var(--text); }
+.tile .tile-l { font-size: 12px; font-weight: 650; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.storage {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--r);
+  padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; box-shadow: var(--elev-1);
+}
+.storage[hidden] { display: none; }
+.storage-bar { height: 8px; background: var(--line); border-radius: var(--r-pill); overflow: hidden; display: flex; }
+.storage-bar > i { display: block; height: 100%; background: var(--accent); border-radius: var(--r-pill); min-width: 2px; }
+.storage-line { font-size: 13px; }
+html[data-density="compact"] .tile { padding: 9px 8px; }
+html[data-density="compact"] .tile .tile-n { font-size: 19px; }
+html[data-density="large"] .tile { padding: 15px 12px; }
+html[data-density="large"] .tile .tile-n { font-size: 25px; }
+
+/* ---- interface-scale slider (Settings): a continuous, draggable scale that
+   drives --ui-scale (see :root). The track + knob are themed; the native box
+   styling the generic ".field input" rule applies is reset here. ---- */
+.density-row { display: flex; align-items: center; gap: 14px; }
+.density-val { min-width: 54px; text-align: end; font-weight: 700; color: var(--accent);
+  font-variant-numeric: tabular-nums; }
+.field input[type=range].scale-slider {
+  -webkit-appearance: none; appearance: none; flex: 1; width: auto;
+  background: transparent; border: 0; padding: 0; min-height: var(--tap); margin: 0;
+}
+.scale-slider::-webkit-slider-runnable-track { height: 6px; border-radius: var(--r-pill); background: var(--line); }
+.scale-slider::-moz-range-track { height: 6px; border-radius: var(--r-pill); background: var(--line); }
+.scale-slider::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none; width: 26px; height: 26px; margin-top: -10px;
+  border-radius: 50%; background: var(--accent); border: 2px solid var(--surface);
+  box-shadow: var(--elev-1); cursor: pointer;
+}
+.scale-slider::-moz-range-thumb {
+  width: 26px; height: 26px; border-radius: 50%; background: var(--accent);
+  border: 2px solid var(--surface); box-shadow: var(--elev-1); cursor: pointer;
+}
+.scale-slider:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+
+
+
+/* ---- Android-style toggle switch: an accessible styled checkbox (track + knob)
+   for boolean on/off settings. Reuses the ".selbox" appearance:none + ::after
+   technique already proven in this webview. NOT for list-selection checkboxes. ---- */
+input[type="checkbox"].switch {
+  -webkit-appearance: none; appearance: none; flex: none; cursor: pointer; position: relative;
+  width: 44px; height: 26px; min-height: 26px; margin: 0; padding: 0; border: 0;
+  border-radius: var(--r-pill); background: var(--line-strong);
+  transition: background var(--dur) var(--ease); vertical-align: middle;
+}
+input[type="checkbox"].switch::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px;
+  border-radius: 50%; background: #fff; box-shadow: var(--elev-1);
+  transition: transform var(--dur) var(--ease);
+}
+input[type="checkbox"].switch:checked { background: var(--accent); }
+input[type="checkbox"].switch:checked::after { transform: translateX(18px); }
+/* RTL: the switch knob starts at the inline-start (right) and moves the other way */
+[dir="rtl"] input[type="checkbox"].switch::after { left: auto; right: 3px; }
+[dir="rtl"] input[type="checkbox"].switch:checked::after { transform: translateX(-18px); }
+input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  input[type="checkbox"].switch, input[type="checkbox"].switch::after { transition: none; }
+}
+
+/* ---- activity log: a full screen (its own panel), reached from Schedule. The
+   log list fills it and scrolls with the page; the export result is a tap-to-copy
+   path so the saved file is easy to find and attach to a bug report. ---- */
+.log-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 4px; }
+.log-bar .sh-t { flex: 0 1 auto; white-space: nowrap; }
+#log-export-result { margin: 10px 0; display: flex; flex-direction: column; gap: 6px; }
+#log-export-result[hidden] { display: none; }
+
+/* ---- cloud remote: on-device OAuth authorize + custom-backend param rows.
+   Leans on the existing form tokens; no new colour tokens, so theming is
+   inherited unchanged. ---- */
+.remote-auth { display: flex; flex-direction: column; gap: 10px; margin: 8px 0; }
+.remote-auth-status { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 14px; }
+.remote-auth-status[hidden] { display: none; }
+.remote-auth-link { color: var(--info); font-size: 14px; word-break: break-all; }
+.remote-auth-link[hidden] { display: none; }
+.spinner {
+  flex: none; width: 18px; height: 18px; border-radius: 50%;
+  border: 2px solid var(--line-strong); border-top-color: var(--accent);
+  animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+/* Pending state for a confirm/action button: keeps its label, adds a spinning ring in the button's
+   own text colour (currentColor), and blocks input until the action settles (#spinners). */
+.btn.busy { pointer-events: none; opacity: .9; }
+.btn.busy::after { content: ""; display: inline-block; width: 13px; height: 13px; margin-left: 8px;
+  vertical-align: -2px; border: 2px solid currentColor; border-top-color: transparent; border-radius: 50%;
+  animation: spin .8s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .btn.busy::after { animation-duration: 2.4s; } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
+
+/* centered spinner + message used while a panel's content loads (activity log) */
+.log-loading { display: flex; align-items: center; justify-content: center; gap: 10px;
+  color: var(--muted); padding: 32px 0; }
+
+/* rclone destination hint: a short inline notice tying the rclone destination type
+   to the Add-cloud-remote section below, with an affordance that scrolls to it. */
+#d-rclone-hint[hidden] { display: none; }
+#d-rclone-hint .btn { align-self: flex-start; }
+#remote-box.flash-target { animation: remoteflash 1.6s var(--ease) both; border-radius: var(--r); }
+@keyframes remoteflash {
+  0%, 100% { background: transparent; box-shadow: none; }
+  18% { background: color-mix(in srgb, var(--accent) 14%, transparent);
+        box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
+}
+
+#r-custom-box { display: flex; flex-direction: column; gap: 10px; margin: 8px 0; }
+#r-params { display: flex; flex-direction: column; gap: 8px; }
+#r-params:empty { display: none; }
+.param-row { display: flex; gap: 8px; align-items: center; }
+.param-row input { flex: 1; min-width: 0; }
+.param-row .param-del { flex: none; }
+
+/* /data/adb filesystem backup: tree picker (lazy, tri-state) */
+.adb-modal-card { max-width: 560px; width: 94vw; }
+.adb-toolbar { display: flex; gap: 10px; align-items: center; margin: 8px 0; flex-wrap: wrap; }
+.adb-toolbar .picker-search { flex: 1 1 140px; }
+.adb-total-lab { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 15px; }
+.adb-total-lab input { width: 22px; height: 22px; accent-color: var(--backup); }
+.adb-tree { max-height: 46vh; overflow: auto; border: 1px solid var(--line); border-radius: 10px;
+  padding: 4px 0; background: var(--surface-2); }
+.adb-row { display: flex; align-items: center; gap: 8px; padding: 5px 10px; min-height: var(--tap); }
+.adb-row:hover { background: rgba(127,127,127,0.08); }
+.adb-twisty { width: 18px; flex: 0 0 18px; text-align: center; cursor: pointer; color: var(--muted);
+  user-select: none; font-size: 12px; }
+.adb-twisty.leaf { visibility: hidden; }
+.adb-cb { width: 22px; height: 22px; flex: 0 0 auto; accent-color: var(--backup); }
+.adb-ic { flex: 0 0 auto; opacity: .66; width: 16px; text-align: center; }
+.adb-name { flex: 1 1 auto; min-width: 0; overflow-x: auto; white-space: nowrap; scrollbar-width: thin; }
+.adb-size { flex: 0 0 auto; color: var(--muted); font-size: .82em; font-variant-numeric: tabular-nums; }
+.adb-selinfo { margin: 8px 2px 4px; min-height: 1.2em; }
+.adb-busy { color: var(--faint); font-size: .85em; padding: 8px 12px; }
+
+/* collapsible group (shared primitive): a section-head that toggles its content.
+   Native <details>/<summary>, keyboard + screen-reader support for free, RTL-safe. */
+details.grp { margin: 10px 0; }
+summary.section-head { cursor: pointer; list-style: none; margin: 0;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--r);
+  padding: 12px 14px; transition: background .15s ease, border-color .15s ease; }
+summary.section-head::-webkit-details-marker { display: none; }
+summary.section-head:hover { background: var(--surface-2); border-color: var(--line-strong); }
+summary.section-head:active,
+details.grp[open] > summary.section-head { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+details.grp[open] > summary.section-head { margin-bottom: 10px; }
+/* chevron in its own rounded box at the trailing edge, a clear "tap to expand" affordance */
+summary.section-head::after { content: "\25BC"; margin-inline-start: auto; flex: none;
+  width: 26px; height: 26px; display: grid; place-items: center; font-size: 11px;
+  border-radius: var(--r-sm); background: var(--bg-2); border: 1px solid var(--line); color: var(--muted);
+  transition: transform .2s ease, color .15s ease, border-color .15s ease; }
+summary.section-head:hover::after { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+details.grp[open] > summary.section-head::after { transform: rotate(180deg); color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+
+.app-note { font-size: .82em; opacity: .7; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Restore from Telegram: one collapsible card per app, one line per backup inside it. The lines wrap
+   their actions under the date on narrow screens instead of letting the buttons overlap. */
+#tg-backups .modal-card { overflow: hidden; }
+#tg-backups .tgb-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; gap: 10px; padding-right: 2px; }
+.tgb-card { flex: none; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; }
+.tgb-head { display: flex; align-items: center; gap: 12px; padding: 12px 14px; cursor: pointer; list-style: none; }
+.tgb-head::-webkit-details-marker { display: none; }
+.tgb-head::after { content: "\25BC"; flex: none; width: 26px; height: 26px; display: grid; place-items: center;
+  font-size: 11px; border-radius: var(--r-sm); background: var(--bg-2); border: 1px solid var(--line);
+  color: var(--muted); transition: transform .2s ease, color .15s ease; }
+.tgb-group[open] > .tgb-head::after { transform: rotate(180deg); color: var(--accent); }
+.tgb-head .grow { flex: 1; min-width: 0; }
+.tgb-head .name { font-weight: 650; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tgb-head .pkg { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; word-break: normal; }
+.tgb-head .sub { color: var(--muted); font-size: 13px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.tgb-head .sub .badge { font-size: 11px; padding: 0 7px; }
+.tgb-head .app-ic { width: 40px; height: 40px; border-radius: 10px; flex: none; background: var(--surface-2);
+  display: grid; place-items: center; font-weight: 800; color: var(--silver); font-size: 17px; }
+.tgb-vers { display: flex; flex-direction: column; border-top: 1px solid var(--line); background: var(--surface-2); }
+.tgb-ver { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; }
+.tgb-ver + .tgb-ver { border-top: 1px solid var(--line); }
+.tgb-info { flex: 1 1 140px; min-width: 0; }
+.tgb-date { font-weight: 600; font-size: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.tgb-date .badge { font-size: 11px; padding: 0 7px; }
+.tgb-info .sub { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+.tgb-acts { display: flex; gap: 8px; flex: 0 0 auto; margin-left: auto; }
+.tgb-acts .btn.small { min-height: 36px; padding: 0 12px; font-size: 13.5px; }
+[dir="rtl"] .tgb-acts { margin-left: 0; margin-right: auto; }
+
+/* A WebView without color-mix (before Chrome 111) drops the whole declaration, and since the values use var() an
+   earlier plain one would not take its place: borders and fills would vanish. Plain theme colours for those. */
+@supports not (color: color-mix(in srgb, red 50%, blue)) {
+  .topbar .ver, .badge, .tag-chip, .tag-filter-chip.on, .vol-chip, .vol-chip:hover, .notice.warn, #companion-hma,
+  .row.sel, .daytoggle.on, .tab.active, .section-head .sh-ic, .banner { background: var(--surface-2); }
+  .badge { border: 1px solid var(--bc); }
+  .tag-chip, .vol-chip { border: 1px solid var(--accent); }
+  .section-head .sh-ic { border: 1px solid var(--line); }
+  .banner { border: 1px solid var(--info); }
+  .notice.warn { border-color: var(--restore); }
+  #companion-hma { border-color: var(--backup); }
+  .row .selbox:checked { box-shadow: none; }
+  details.grp[open] > summary.section-head, summary.section-head:active,
+  summary.section-head:hover::after, details.grp[open] > summary.section-head::after { border-color: var(--accent); }
+  @keyframes needsack { 0%, 100% { box-shadow: 0 0 0 0 transparent; } 30%, 70% { box-shadow: 0 0 0 3px var(--restore); } }
+  @keyframes remoteflash { 0%, 100% { background: transparent; box-shadow: none; } 18% { background: var(--surface-2); box-shadow: 0 0 0 1px var(--accent); } }
+}

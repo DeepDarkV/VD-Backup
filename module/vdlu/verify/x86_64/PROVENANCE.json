@@ -1,0 +1,18 @@
+{
+  "_comment": "Provenance for the bundled pre-compiled binary in this ABI dir. tooling/provenance-check.sh verifies the binary's name appears under binaries[].file.",
+  "module": "VDLiveUpdate",
+  "abi": "x86_64",
+  "binaries": [
+    {
+      "file": "ed25519-mini",
+      "source": "https://tweetnacl.cr.yp.to/20140427/tweetnacl.c",
+      "version": "TweetNaCl 20140427 (VDLU verify-only wrapper main.c)",
+      "commit": "n/a (dated upstream release, not a git repo)",
+      "license": "public-domain (TweetNaCl)",
+      "sha256": "b6e0cc5cdc3ba1b696721715470a3a7b49fcc9af897a679df891a288d745a42d",
+      "build_flags": "-O2 -ffunction-sections -fdata-sections -Wl,--gc-sections; then llvm-strip",
+      "toolchain": "Android NDK r29 clang, api 26",
+      "reproduce": "verify/ed25519-mini/build.sh"
+    }
+  ]
+}
