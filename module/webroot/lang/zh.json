@@ -356,6 +356,8 @@
   "tab_about": "关于",
   "settings_thermal": "设备变热时暂停以降温",
   "settings_thermal_hint": "在长时间备份期间，如果设备发热，VDBackup 会在应用之间稍作等待，以免大批量操作使其过热。默认开启。",
+  "settings_skip_unchanged": "跳过数据未变动的应用（完整备份批次）",
+  "settings_skip_unchanged_hint": "在批量完整备份中，如果应用的版本与数据文件与它最近一次本地备份完全一致，就跳过不再重复备份。默认开启。",
   "settings_space_preflight": "批量备份前检查可用空间",
   "settings_space_preflight_hint": "在将大量应用备份到本地存储之前，VDBackup 会估算它们是否放得下，如果放不下，则会预先停止并给出清晰的提示，而不是备份到中途才把磁盘占满。默认开启。",
   "settings_theme": "主题",

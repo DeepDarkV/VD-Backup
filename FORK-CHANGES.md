@@ -54,7 +54,25 @@ Progress during phase 2 reuses the batch `n/of` fields for the transfer queue (k
 
 ## Fork hygiene
 
-- `module/module.prop`: version `v1.30-ddv2`, fork description, `updateJson` removed so the upstream
+- `module/module.prop`: version `v1.30-ddv3`, fork description, `updateJson` removed so the upstream
   auto-update feed cannot silently replace the fork's scripts.
 - Files touched: `module/scripts/worker.sh`, `module/scripts/helper.sh`, `module/module.prop`,
   `FORK-CHANGES.md`.
+
+## 3. Skip unchanged apps in full backup batches
+
+A batch full backup now skips an app whose data is identical to its newest local full backup
+(`skip_unchanged`, default on; WebUI toggle in Settings, config key `.skip_unchanged`).
+
+- `stamp_app()` (worker.sh) hashes what a full backup would capture: the items list, versionCode /
+  versionName, `stat(name|size|mtime|inode)` of every file under the selected data paths (same
+  `lib` / `no_backup` / `cache` / `code_cache` prunes the archive step uses for `data` and `data_de`)
+  and of the APK files.
+- After a full backup finishes (verify + seal) the stamp is written to `<backup dir>/.stamp`.
+  Before starting a full backup in a batch, the newest local backup dir with a `.stamp` is compared:
+  equal → the app is skipped (`ERR_UNCHANGED`, counted as skipped, not failed; no new backup, no
+  prune) instead of re-packed and re-uploaded.
+- Only applies to batch full backups that keep a local copy (`remote_only` false), where `.stamp`
+  lives; single manual backups, differential/snapshot/mirror modes and remote-only streaming are
+  unchanged. Upgrading: backups made before this change have no `.stamp`, so each app is backed up
+  once more to seed it.

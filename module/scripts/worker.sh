@@ -1449,6 +1449,33 @@ do_mirror() {
   audit "mirror $PKG -> ${DREMOTE:-$DPATH}"; notify backup_done "$PKG"; finish true ERR_NONE
 }
 
+# DeepDarkV fork: change stamp of a full backup, sha256 over what the backup would capture:
+# items list + versionCode/name + stat(name|size|mtime|inode) of every file included (same
+# lib/no_backup/cache/code_cache prunes the archive step applies to data and data_de) + the APK
+# files. Stored as .stamp in a finished backup dir; a batch full backup whose stamp equals the
+# newest local backup's .stamp is skipped (ERR_UNCHANGED, counted as skipped).
+stamp_app() {
+  _sa="items=$ITEMS|vc=$VC|vn=$VN|u=$U"
+  for _sp in $(item_paths); do
+    [ -e "$_sp" ] || { _sa="$_sa|$_sp=missing"; continue; }
+    case "$_sp" in
+      /data/user/*|/data/user_de/*)
+        if [ "$(cfg .include_cache)" = true ]; then
+          _sh="$(find "$_sp" \( -path "$_sp/lib" -o -path "$_sp/no_backup" \) -prune -o -exec stat -c '%n|%s|%Y|%i' -- {} + 2>/dev/null | sha256sum | cut -d' ' -f1)"
+        else
+          _sh="$(find "$_sp" \( -path "$_sp/lib" -o -path "$_sp/no_backup" -o -path "$_sp/cache" -o -path "$_sp/code_cache" \) -prune -o -exec stat -c '%n|%s|%Y|%i' -- {} + 2>/dev/null | sha256sum | cut -d' ' -f1)"
+        fi ;;
+      *)
+        _sh="$(find "$_sp" -exec stat -c '%n|%s|%Y|%i' -- {} + 2>/dev/null | sha256sum | cut -d' ' -f1)" ;;
+    esac
+    _sa="$_sa|$_sp=$_sh"
+  done
+  for _sp in $(fw pm path --user "$U" "$PKG" 2>/dev/null | sed 's/^package://'); do
+    _sa="$_sa|apk=$_sp:$(stat -c '%s|%Y|%i' "$_sp" 2>/dev/null)"
+  done
+  printf '%s' "$_sa" | sha256sum | cut -d' ' -f1
+}
+
 # ----------------------------------------------------------------------
 backup() {
   PKG="$(jget "$ARGS" '.package')"
@@ -1562,6 +1589,24 @@ backup() {
   case "$INSTALLER" in null|"") INSTALLER="$(pm_installer "$PKG" "$U")" ;; esac
   ENABLED="$(sed -n "/^ *User $U:/s/.*enabled=\([0-9]*\).*/\1/p" "$DUMPF" | head -1)"
   case "$ENABLED" in ''|*[!0-9]*) ENABLED=0 ;; esac
+  # DeepDarkV fork: a batch full backup skips an app whose data is unchanged since its newest
+  # local full backup (same stamp_app hash). Only when a local copy is kept (remote_only is
+  # false), because that is where .stamp lives. Toggle .skip_unchanged (default on).
+  _stamp=""
+  if [ "${IN_BATCH:-0}" = 1 ] && [ "$MODE" = full ] && [ "$(cfg .skip_unchanged)" != false ] && ! remote_only; then
+    _stamp="$(stamp_app)"
+    _skp=""
+    for _bd in $(ls -1 "$BACKUPS/$PKG" 2>/dev/null | sort -r); do
+      _sb="$BACKUPS/$PKG/$_bd"
+      [ -f "$_sb/manifest.json" ] || continue
+      [ -f "$_sb/.stamp" ] && _skp="$(cat "$_sb/.stamp" 2>/dev/null)"
+      break
+    done
+    if [ -n "$_stamp" ] && [ -n "$_skp" ] && [ "$_stamp" = "$_skp" ]; then
+      audit "skip unchanged $PKG"
+      finish false ERR_UNCHANGED; return
+    fi
+  fi
   # app label (localized), stored in the manifest so the UI can show the real name
   # even after the app is uninstalled; falls back to the package name.
   LABEL=""
@@ -1934,6 +1979,10 @@ backup() {
   # transfer_full already calls finish false + returns non-zero on failure;
   # do not overwrite that with success.
   remote_only || BK_FAIL=""   # the local copy is whole and is meant to stay: an upload that fails keeps it
+  # DeepDarkV fork: record the change stamp this full backup captured (see stamp_app / skip above).
+  if [ -n "${_stamp:-}" ]; then
+    printf '%s\n' "$_stamp" > "$DEST/.stamp" && media_own "$DEST/.stamp" 2>/dev/null
+  fi
   if batch_defer_transfer; then
     # local-first batch: queue this finished local backup; backup_batch() transfers the queue
     # once every app is safely on local storage (see batch_defer_transfer).
@@ -3731,7 +3780,7 @@ _transient_code() {
 # entry and in a restore it means a corrupt/tampered manifest, both of which must surface as a
 # failure rather than be silently counted as skipped.
 _skip_code() {
-  case "$1" in ERR_ROOT_MANAGER|ERR_PKG_NOT_FOUND) return 0 ;; *) return 1 ;; esac
+  case "$1" in ERR_ROOT_MANAGER|ERR_PKG_NOT_FOUND|ERR_UNCHANGED) return 0 ;; *) return 1 ;; esac
 }
 # Read an item's result into _lok/_lcode. An EMPTY rc file means the subshell was killed before it
 # could report (LMK / signal); that is ERR_WORKER_DIED, distinct from a non-empty "false

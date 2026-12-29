@@ -398,6 +398,8 @@ window.__I18N_EN = {
   "tab_about": "About",
   "settings_thermal": "Pause to cool down when the device gets hot",
   "settings_thermal_hint": "During a long backup, VDBackup waits a moment between apps if the device is running hot, so a big batch cannot overheat it. On by default.",
+  "settings_skip_unchanged": "Skip apps whose data did not change (full backup batches)",
+  "settings_skip_unchanged_hint": "In a batch full backup, an app whose version and data files are identical to its newest local backup is skipped instead of backed up again. On by default.",
   "settings_space_preflight": "Check free space before a batch backup",
   "settings_space_preflight_hint": "Before backing up many apps to local storage, VDBackup estimates whether they fit and stops up front with a clear message if not, instead of filling the disk partway through. On by default.",
   "settings_include_cache": "Include app caches in backups",

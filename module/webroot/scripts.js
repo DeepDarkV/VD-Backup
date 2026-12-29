@@ -2812,6 +2812,7 @@ function loadSettings() {
   if ($("#set-auto-keep")) $("#set-auto-keep").value = CFG.auto_backup_keep || 5;
   if ($("#set-manual-keep")) $("#set-manual-keep").checked = (CFG.manual_keep === true);
   if ($("#set-thermal"))  $("#set-thermal").checked = (CFG.thermal_throttle !== false);
+  if ($("#set-skip-unchanged")) $("#set-skip-unchanged").checked = (CFG.skip_unchanged !== false);
   if ($("#set-space-preflight")) $("#set-space-preflight").checked = (CFG.space_preflight !== false);
   if ($("#set-include-cache")) $("#set-include-cache").checked = (CFG.include_cache === true);
   if ($("#set-batch-timeout")) $("#set-batch-timeout").value = (CFG.batch_app_timeout != null ? CFG.batch_app_timeout : 1800);
@@ -2863,6 +2864,7 @@ function saveSettings() {
   if ($("#set-auto-keep")) { var _k = parseInt($("#set-auto-keep").value, 10) || 5; if (_k < 1) _k = 1; CFG.auto_backup_keep = _k; $("#set-auto-keep").value = _k; }   // never store keep<1 (retention would wipe)
   if ($("#set-manual-keep")) CFG.manual_keep = $("#set-manual-keep").checked;
   if ($("#set-thermal")) CFG.thermal_throttle = $("#set-thermal").checked;
+  if ($("#set-skip-unchanged")) CFG.skip_unchanged = $("#set-skip-unchanged").checked;
   if ($("#set-space-preflight")) CFG.space_preflight = $("#set-space-preflight").checked;
   if ($("#set-include-cache")) CFG.include_cache = $("#set-include-cache").checked;
   if ($("#set-batch-timeout")) { var _bt = parseInt($("#set-batch-timeout").value, 10); CFG.batch_app_timeout = (isNaN(_bt) || _bt < 0) ? 1800 : _bt; $("#set-batch-timeout").value = CFG.batch_app_timeout; }
