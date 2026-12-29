@@ -513,6 +513,10 @@ sched_too_hot() {
     # nothing below 60C is an overheat however low its own trip sits.
     { [ "$_tzv" -ge 120000 ] || [ "$_tzv" -lt 60000 ]; } && continue
     _tzc=85000; _tzd="${_tz%/temp}"
+    # Virtual threshold zones (qualcomm cpu-hw-trip-0/1): "temp" mirrors the trip limit itself,
+    # not a sensor, and they only expose a passive trip, so the 85000 fallback below made this
+    # device look like 111% of its limit forever (every batch paused as HOT). Skip such zones.
+    case "$(cat "$_tzd/type" 2>/dev/null)" in *trip*) continue ;; esac
     for _tp in "$_tzd"/trip_point_*_type; do
       [ -r "$_tp" ] || continue
       case "$(cat "$_tp" 2>/dev/null)" in

@@ -90,6 +90,21 @@ remote_only() {
   esac
   return 1
 }
+# DeepDarkV fork: when the user asked to keep a local copy (.local_copy on), a batch builds and
+# verifies every local backup first and transfers them to the destination afterwards (phase 2 in
+# backup_batch), instead of making the whole batch wait on each app's slow upload in between.
+# Only the modes that go through transfer_full (full backups to a remote or a non-default local
+# dir) can defer; path/special backups and single runs keep their immediate transfer.
+batch_defer_transfer() {
+  [ "${IN_BATCH:-0}" = 1 ] || return 1
+  [ "$(cfg .local_copy)" = true ] || return 1
+  [ "$MODE" = full ] || return 1
+  case "$DTYPE" in
+    rclone|telegram|gdrive) return 0 ;;
+    local) [ -n "$DPATH" ] && [ "$DPATH" != "$BACKUPS" ] && return 0 ;;
+  esac
+  return 1
+}
 
 CLOUD="$STATE/bin"                 # on-demand cloud binaries (rclone/restic), fetched + sha256-verified
 CLOUD_MANIFEST="$MODDIR/etc/cloud_addons.json"
@@ -1919,7 +1934,14 @@ backup() {
   # transfer_full already calls finish false + returns non-zero on failure;
   # do not overwrite that with success.
   remote_only || BK_FAIL=""   # the local copy is whole and is meant to stay: an upload that fails keeps it
-  prog 95 transfer "$PKG"; transfer_full || return
+  if batch_defer_transfer; then
+    # local-first batch: queue this finished local backup; backup_batch() transfers the queue
+    # once every app is safely on local storage (see batch_defer_transfer).
+    printf '%s\t%s\t%s\t%s\n' "$PKG" "$DEST" "$TS" "$VC" >> "$STATE/staging/btq.$OPID"
+    audit "backup queued for transfer $PKG"
+  else
+    prog 95 transfer "$PKG"; transfer_full || return
+  fi
   # destination-authoritative: an APP backup lives at the dest only, so drop the internal copy.
   # local: list/restore/delete/info are dest-aware
   # via backup_roots. telegram: the channel is the index (list-remote), restore pulls by message-id,
@@ -3609,6 +3631,10 @@ _killtree() {   # <pid>: kill a pid and every descendant, children first (/proc-
   done
   kill -9 "$1" 2>/dev/null
 }
+_xfer_one() {   # batch phase 2 item: transfer the queued local backup (finish() records the result)
+  transfer_full || return 1
+  LAST_OK=true; LAST_CODE=ERR_NONE
+}
 _run_item() {   # <fn> <rcf> <label>: run fn (backup|restore) in a background subshell; result -> rcf
   : > "$2"
   ( LAST_OK=false; LAST_CODE=ERR_UNKNOWN; "$1"; printf '%s %s' "$LAST_OK" "$LAST_CODE" > "$2" ) &
@@ -3635,6 +3661,10 @@ thermal_level() {
     # nothing below 60C is an overheat however low its own trip sits.
     { [ "$_tzv" -ge 120000 ] || [ "$_tzv" -lt 60000 ]; } && continue
     _tzc=85000; _tzd="${_tz%/temp}"
+    # Virtual threshold zones (qualcomm cpu-hw-trip-0/1): "temp" mirrors the trip limit itself,
+    # not a sensor, and they only expose a passive trip, so the 85000 fallback below made this
+    # device look like 111% of its limit forever (every batch paused as HOT). Skip such zones.
+    case "$(cat "$_tzd/type" 2>/dev/null)" in *trip*) continue ;; esac
     for _tp in "$_tzd"/trip_point_*_type; do
       [ -r "$_tp" ] || continue
       case "$(cat "$_tp" 2>/dev/null)" in
@@ -3761,6 +3791,42 @@ backup_batch() {
     [ "$_lok" = true ] && [ -n "$_bkeep" ] && "$MODDIR/scripts/helper.sh" prune \
       "$("$JQ" -nc --arg p "$_p" --argjson u "$_bu" --argjson k "$_bkeep" '{package:$p,user:$u,keep:$k}' | base64 | tr -d '\n')" >/dev/null 2>&1
   done 3< "$_lst"
+  # DeepDarkV fork, phase 2: with .local_copy on, every app above was built and verified locally
+  # and its transfer was deferred (batch_defer_transfer). Ship the queued backups now. A transfer
+  # failure keeps the local copy (already safe) but still counts the app as failed, as before.
+  _btq="$STATE/staging/btq.$OPID"
+  if [ -s "$_btq" ]; then
+    ARGS="$_base"; resolve_dest
+    VERIFY="$(jget "$ARGS" '.verify')"; { [ -z "$VERIFY" ] || [ "$VERIFY" = null ]; } && VERIFY="$(cfg .verify)"
+    case "$VERIFY" in true|false) ;; *) VERIFY=true ;; esac
+    U="$_bu"
+    _txn="$(grep -c . "$_btq" 2>/dev/null)"; case "$_txn" in ''|*[!0-9]*) _txn=0 ;; esac
+    audit "batch local backups done, starting transfers: $_txn"
+    _bN0="$BATCH_N"; BATCH_N="$_txn"; BATCH_I=0; _ema=0; BATCH_ETA=""
+    _txTAB="$(printf '\t')"
+    while IFS="$_txTAB" read -r _qp _qd _qts _qvc <&3; do
+      [ -n "$_qp" ] || continue
+      BATCH_I=$((BATCH_I + 1)); BATCH_CUR="$_qp"; _t0="$(date +%s)"
+      PKG="$_qp"; DEST="$_qd"; TS="$_qts"; VC="$_qvc"
+      thermal_pace
+      audit "transfer start $_qp"
+      _run_item _xfer_one "$_rcf" "$_qp"; _read_rc "$_rcf"
+      if [ "$_lok" != true ] && _transient_code "$_lcode"; then
+        audit "batch: transfer $_qp failed $_lcode, retrying once"
+        _run_item _xfer_one "$_rcf" "$_qp"; _read_rc "$_rcf"
+      fi
+      _batch_eta "$(( $(date +%s) - _t0 ))"
+      if [ "$_lok" = true ]; then
+        audit "transfer done $_qp -> $_qd"
+      else
+        _bok=$((_bok - 1)); _bfail=$((_bfail + 1)); _bcodes="$_bcodes $_lcode"
+        printf '%s %s\n' "$_qp" "$_lcode" >> "$_bff"
+        audit "transfer failed $_qp ($_lcode); local copy kept"
+      fi
+    done 3< "$_btq"
+    BATCH_N="$_bN0"; BATCH_I="$_bN0"; BATCH_CUR=""
+    rm -f "$_btq"
+  fi
   rm -f "$_lst" "$_rcf"; ARGS="$_base"; IN_BATCH=0
   _bfails="$(printf '%s\n' $_bcodes | "$JQ" -R -s -c 'split("\n")|map(select(length>0))|group_by(.)|map({key:.[0],value:length})|from_entries' 2>/dev/null)"
   case "$_bfails" in ''|null) _bfails='{}' ;; esac
