@@ -1593,18 +1593,20 @@ backup() {
   # local full backup (same stamp_app hash). Only when a local copy is kept (remote_only is
   # false), because that is where .stamp lives. Toggle .skip_unchanged (default on).
   _stamp=""
-  if [ "${IN_BATCH:-0}" = 1 ] && [ "$MODE" = full ] && [ "$(cfg .skip_unchanged)" != false ] && ! remote_only; then
+  if [ "$MODE" = full ] && [ "$(cfg .skip_unchanged)" != false ] && ! remote_only; then
     _stamp="$(stamp_app)"
-    _skp=""
-    for _bd in $(ls -1 "$BACKUPS/$PKG" 2>/dev/null | sort -r); do
-      _sb="$BACKUPS/$PKG/$_bd"
-      [ -f "$_sb/manifest.json" ] || continue
-      [ -f "$_sb/.stamp" ] && _skp="$(cat "$_sb/.stamp" 2>/dev/null)"
-      break
-    done
-    if [ -n "$_stamp" ] && [ -n "$_skp" ] && [ "$_stamp" = "$_skp" ]; then
-      audit "skip unchanged $PKG"
-      finish false ERR_UNCHANGED; return
+    if [ "${IN_BATCH:-0}" = 1 ]; then
+      _skp=""
+      for _bd in $(ls -1 "$BACKUPS/$PKG" 2>/dev/null | sort -r); do
+        _sb="$BACKUPS/$PKG/$_bd"
+        [ -f "$_sb/manifest.json" ] || continue
+        [ -f "$_sb/.stamp" ] && _skp="$(cat "$_sb/.stamp" 2>/dev/null)"
+        break
+      done
+      if [ -n "$_stamp" ] && [ -n "$_skp" ] && [ "$_stamp" = "$_skp" ]; then
+        audit "skip unchanged $PKG"
+        finish false ERR_UNCHANGED; return
+      fi
     fi
   fi
   # app label (localized), stored in the manifest so the UI can show the real name
