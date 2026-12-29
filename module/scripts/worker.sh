@@ -1240,13 +1240,19 @@ rclone_quota_guard() {   # <remote:> <neededbytes>; returns 1 (and finishes) on 
   return 0; }
 
 # Checksum seal (best-effort): confirm the remote copy matches the local source by hash.
-# A backend with no common hash is skipped with an audit note (never a hard fail).
-rclone_check_seal() {   # <localdir> <remote:path>; 0 = verified or skipped, 1 = mismatch
+# A backend with no common hash (WebDAV/SMB/...): rclone check then only compares sizes. The
+# match is case-folded (rclone prints "No common hash found"), and a size-only pass is recorded
+# as such in the audit log - a real difference (rc != 0) is still a failure, never "skipped".
+rclone_check_seal() {   # <localdir> <remote:path>; 0 = verified, 1 = mismatch
   _cso="$(exec_ns "$RCLONE" --config "$SECRETS/rclone.conf" check "$1" "$2" 2>&1)"; _csr=$?
-  case "$_cso" in
-    *"no common hash"*|*"hash unsupported"*|*"Hash unsupported"*|*"not support hash"*|*"no hashes"*)
-      audit "verify seal skipped (remote has no hashes) $PKG"; return 0 ;;
+  _csl="$(printf '%s' "$_cso" | tr 'A-Z' 'a-z')"
+  case "$_csl" in
+    *"no common hash"*|*"hash unsupported"*|*"not support hash"*|*"no hashes"*)
+      if [ "$_csr" -eq 0 ] || printf '%s' "$_csl" | grep -q ' 0 differences found'; then
+        audit "verify seal: remote has no hash, size-only match $PKG"; return 0
+      fi ;;
   esac
+  [ "$_csr" -eq 0 ] && audit "verify seal ok $PKG"
   return $_csr; }
 
 # Full mode: ship the just-built local backup dir to a remote destination

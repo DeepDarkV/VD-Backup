@@ -54,7 +54,7 @@ Progress during phase 2 reuses the batch `n/of` fields for the transfer queue (k
 
 ## Fork hygiene
 
-- `module/module.prop`: version `v1.30-ddv3`, fork description, `updateJson` removed so the upstream
+- `module/module.prop`: version `v1.30-ddv4`, fork description, `updateJson` removed so the upstream
   auto-update feed cannot silently replace the fork's scripts.
 - Files touched: `module/scripts/worker.sh`, `module/scripts/helper.sh`, `module/module.prop`,
   `FORK-CHANGES.md`.
@@ -76,3 +76,14 @@ A batch full backup now skips an app whose data is identical to its newest local
   lives; single manual backups, differential/snapshot/mirror modes and remote-only streaming are
   unchanged. Upgrading: backups made before this change have no `.stamp`, so each app is backed up
   once more to seed it.
+
+## 4. Remote checksum seal: honest audit note
+
+`rclone_check_seal()` matched rclone's "no common hash" notice case-sensitively (rclone prints
+"No common hash found"), so on hashless backends such as WebDAV the skipped-hash path never logged
+anything. The match is now case-folded, and:
+
+- no common hash + rc 0 (size-only comparison passed) → `audit "verify seal: remote has no hash, size-only match <pkg>"`
+  (it does NOT claim the content was compared);
+- hashed comparison passed → `audit "verify seal ok <pkg>"`;
+- any real difference (rc ≠ 0) is still a failure and drops the remote copy (`ERR_VERIFY`).
