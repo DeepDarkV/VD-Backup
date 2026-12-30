@@ -54,7 +54,7 @@ Progress during phase 2 reuses the batch `n/of` fields for the transfer queue (k
 
 ## Fork hygiene
 
-- `module/module.prop`: version `v1.30-ddv5`, fork description, `updateJson` removed so the upstream
+- `module/module.prop`: version `v1.30-ddv6`, fork description, `updateJson` removed so the upstream
   auto-update feed cannot silently replace the fork's scripts.
 - Files touched: `module/scripts/worker.sh`, `module/scripts/helper.sh`, `module/module.prop`,
   `FORK-CHANGES.md`.
@@ -99,5 +99,6 @@ Now: when `snapshots` fails with "repository does not exist", the test runs `res
 (recorded in the audit log as `op dest-test ... restic repository initialized`), re-runs `snapshots`
 to confirm connectivity, and answers `{"reachable":true,"initialized":true}`. A repo that already
 exists answers `{"reachable":true}` as before; any other failure still goes through `dest_fail`.
-The WebUI shows the result as a toast: `dest_ok` ("reachable") or, when it was just initialized,
-`dest_ok_init` ("repository was not initialized; initialized it now - reachable").
+The WebUI shows the result in its own alert dialog (`modalAlert`): `dest_ok` ("reachable") or, when it
+was just initialized, `dest_ok_init` ("repository was not initialized; initialized it now - reachable").
+(The toast used first does not show in the WebUI webview.)

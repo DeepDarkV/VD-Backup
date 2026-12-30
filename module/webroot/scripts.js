@@ -1703,8 +1703,8 @@ function testDest(id) {
     if (offerCloudFetch(r, function () { testDest(id); })) return;
     if (r && r.reachable) {
       // DeepDarkV fork: a restic repo that did not exist was initialized once by the engine;
-      // say so in a toast (a plain reachable result gets the usual toast too)
-      showToast(id + ": " + I18N.t(r.initialized ? "dest_ok_init" : "dest_ok"));
+      // report it in the module's own alert dialog (the toast does not show in the WebUI webview)
+      modalAlert(id + ": " + I18N.t(r.initialized ? "dest_ok_init" : "dest_ok"));
       return;
     }
     modalAlert(id + ": " + errMsg(r));
