@@ -38,6 +38,7 @@
   "ui_preset_add": "添加预设",
   "dest_add": "添加目标",
   "dest_ok": "可连接",
+  "dest_ok_init": "仓库此前未初始化，已自动初始化，可连接",
   "confirm_delete": "删除 ${name}？",
   "backup": "备份",
   "msg_err_crypto_pass": "此备份已加密。请输入其口令。",

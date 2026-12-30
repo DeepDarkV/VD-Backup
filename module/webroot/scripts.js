@@ -1701,7 +1701,13 @@ function testDest(id) {
   if (d && d.type === "gdrive") { setupGdrive(id); return; }
   helper("dest-test", { id: id, timeout: 20 }, false, 30000).then(function (r) {
     if (offerCloudFetch(r, function () { testDest(id); })) return;
-    modalAlert(id + ": " + ((r && r.reachable) ? I18N.t("dest_ok") : errMsg(r)));
+    if (r && r.reachable) {
+      // DeepDarkV fork: a restic repo that did not exist was initialized once by the engine;
+      // say so in a toast (a plain reachable result gets the usual toast too)
+      showToast(id + ": " + I18N.t(r.initialized ? "dest_ok_init" : "dest_ok"));
+      return;
+    }
+    modalAlert(id + ": " + errMsg(r));
   });
 }
 function delDest(id) {

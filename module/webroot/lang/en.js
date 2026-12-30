@@ -66,6 +66,7 @@ window.__I18N_EN = {
   "ui_preset_add": "Add preset",
   "dest_add": "Add destination",
   "dest_ok": "reachable",
+  "dest_ok_init": "repository was not initialized; initialized it now - reachable",
   "confirm_delete": "Delete ${name}?",
   "backup": "Back up",
   "msg_err_dest_has_backups": "This destination still holds backups. Move or delete them first.",

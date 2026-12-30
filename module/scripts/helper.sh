@@ -1836,8 +1836,25 @@ EOF
       rclone) need_rclone || exit 0; rem="$("$JQ" -r '.remote // empty' "$f")"; net_ns "$_lt" "$RCL" --config "$SECRETS/rclone.conf" --contimeout 10s --timeout "${_lt}s" --retries 1 lsd "$rem:" >/dev/null 2>"$_de"; _ec=$?
         if [ "$_ec" = 0 ]; then ok '"reachable":true'; else dest_fail "$_ec" "$_de" "$id"; fi; rm -f "$_de" ;;
       restic) restic_repo "$("$JQ" -r '.repo // empty' "$f")"; _rb="$BIN/restic"; [ -x "$_rb" ] || _rb="$STATE/bin/restic"   # lite: fetched copy
-        mkdir -p "$STATE/cache"; net_ns "$_lt" env XDG_CACHE_HOME="$STATE/cache" RESTIC_PASSWORD_FILE="$SECRETS/creds/$id.pass" "$_rb" -r "$RREPO" snapshots --no-lock --tag vdbackup >/dev/null 2>"$_de"; _ec=$?
-        if [ "$_ec" = 0 ]; then ok '"reachable":true'; else dest_fail "$_ec" "$_de" "$id"; fi; rm -f "$_de" ;;
+        mkdir -p "$STATE/cache"
+        net_ns "$_lt" env XDG_CACHE_HOME="$STATE/cache" RESTIC_PASSWORD_FILE="$SECRETS/creds/$id.pass" "$_rb" -r "$RREPO" snapshots --no-lock --tag vdbackup >/dev/null 2>"$_de"; _ec=$?
+        _rinit=false
+        # DeepDarkV fork: a fresh repository does not exist yet on a destination that was just added.
+        # Initialize it once here, then re-test the connectivity (do_snapshot does the same init on
+        # the first snapshot run, so testing a brand-new restic destination no longer reports it broken).
+        if [ "$_ec" != 0 ] && grep -qi 'repository does not exist' "$_de" 2>/dev/null; then
+          net_ns "$_lt" env XDG_CACHE_HOME="$STATE/cache" RESTIC_PASSWORD_FILE="$SECRETS/creds/$id.pass" "$_rb" -r "$RREPO" init >/dev/null 2>"$_de"; _ic=$?
+          if [ "$_ic" = 0 ]; then
+            _rinit=true
+            audit_line "$(printf '"op":"%s","opid":"%s","detail":"%s"' "$verb" "$(jstr "$id")" "$(jstr "restic repository initialized")")"
+            net_ns "$_lt" env XDG_CACHE_HOME="$STATE/cache" RESTIC_PASSWORD_FILE="$SECRETS/creds/$id.pass" "$_rb" -r "$RREPO" snapshots --no-lock --tag vdbackup >/dev/null 2>"$_de"; _ec=$?
+          else
+            _ec=$_ic
+          fi
+        fi
+        if [ "$_ec" = 0 ]; then
+          if [ "$_rinit" = true ]; then ok '"reachable":true,"initialized":true'; else ok '"reachable":true'; fi
+        else dest_fail "$_ec" "$_de" "$id"; fi; rm -f "$_de" ;;
       gdrive) cp="ru.vd171.vdbackup"; pm path "$cp" >/dev/null 2>&1 || { err ERR_COMPANION "Google Drive companion not installed"; exit 0; }
         drv="/data/data/$cp/files"; au="$(stat -c %u "/data/data/$cp" 2>/dev/null)"; mkdir -p "$drv" 2>/dev/null
         case "$au" in ''|*[!0-9]*) : ;; *) chown "$au:$au" "$drv" 2>/dev/null ;; esac; restorecon "$drv" 2>/dev/null

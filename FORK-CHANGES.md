@@ -54,7 +54,7 @@ Progress during phase 2 reuses the batch `n/of` fields for the transfer queue (k
 
 ## Fork hygiene
 
-- `module/module.prop`: version `v1.30-ddv4`, fork description, `updateJson` removed so the upstream
+- `module/module.prop`: version `v1.30-ddv5`, fork description, `updateJson` removed so the upstream
   auto-update feed cannot silently replace the fork's scripts.
 - Files touched: `module/scripts/worker.sh`, `module/scripts/helper.sh`, `module/module.prop`,
   `FORK-CHANGES.md`.
@@ -87,3 +87,17 @@ anything. The match is now case-folded, and:
   (it does NOT claim the content was compared);
 - hashed comparison passed → `audit "verify seal ok <pkg>"`;
 - any real difference (rc ≠ 0) is still a failure and drops the remote copy (`ERR_VERIFY`).
+
+## 5. Destinations: testing a new restic repo initializes it first
+
+`dest-test` for a `restic` destination used to run `restic snapshots` only, so a freshly added
+destination whose repository does not exist yet failed with `ERR_DEST_PATH` ("Nothing was found at
+this address") even though the engine's first snapshot run (`do_snapshot`) would create the repo
+itself (`restic snapshots || restic init`).
+
+Now: when `snapshots` fails with "repository does not exist", the test runs `restic init` once
+(recorded in the audit log as `op dest-test ... restic repository initialized`), re-runs `snapshots`
+to confirm connectivity, and answers `{"reachable":true,"initialized":true}`. A repo that already
+exists answers `{"reachable":true}` as before; any other failure still goes through `dest_fail`.
+The WebUI shows the result as a toast: `dest_ok` ("reachable") or, when it was just initialized,
+`dest_ok_init` ("repository was not initialized; initialized it now - reachable").
