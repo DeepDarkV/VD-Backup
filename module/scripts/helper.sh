@@ -1991,18 +1991,22 @@ EOF
         done
         [ "$fired" = 1 ] || continue   # this user had no target resolved: try the next user
         anyfired=1
+        # DeepDarkV local patch: stamp last_run BEFORE starting the worker, so a worker
+        # that re-arms the job on a scheduler-gate stop cannot race this write.
+        _tmpj="$STATE/jobs/.$id.tmp"
+        "$JQ" --argjson now "$now" '.last_run=$now' "$f" > "$_tmpj" 2>/dev/null && mv "$_tmpj" "$f" && chmod 600 "$f"
         if [ "$action" = restore ]; then
           argj="$(printf '%s' "$items" | "$JQ" -R -s -c '{refs:(split("\n")|map(select(length>0)))}')"
           detach "$opid" restore-batch "$(printf '%s' "$argj" | base64 | tr -d '\n')"
         else
-          argj="$(printf '%s' "$items" | "$JQ" -R -s -c --argjson u "$juser" --arg m "$jmode" --arg d "$jdest" --argjson k "$keep" --argjson it "$jitems" \
-            '{packages:(split("\n")|map(select(length>0))),user:$u,mode:$m,dest:$d,items:$it,sched:true,keep:$k}')"
+          _gates="$("$JQ" -c '{require_wifi:(.require_wifi // false), require_charging:(.require_charging // false), min_battery:(if (.min_battery // null) == null then null else ((.min_battery|tonumber?) // null) end)}' "$f" 2>/dev/null)"
+          case "$_gates" in *require_wifi*) : ;; *) _gates='{"require_wifi":false,"require_charging":false,"min_battery":null}' ;; esac
+          argj="$(printf '%s' "$items" | "$JQ" -R -s -c --argjson u "$juser" --arg m "$jmode" --arg d "$jdest" --argjson k "$keep" --argjson it "$jitems" --argjson g "$_gates" --arg jid "$id" \
+            '{packages:(split("\n")|map(select(length>0))),user:$u,mode:$m,dest:$d,items:$it,sched:true,keep:$k,gates:$g,job_id:$jid}')"
           detach "$opid" backup-batch "$(printf '%s' "$argj" | base64 | tr -d '\n')"
         fi
       done
       [ "$anyfired" = 1 ] || continue   # due but nothing fired for any user: do not stamp, retry next tick
-      tmp="$STATE/jobs/.$id.tmp"
-      "$JQ" --argjson now "$now" '.last_run=$now' "$f" > "$tmp" 2>/dev/null && mv "$tmp" "$f" && chmod 600 "$f"
     done
     AUTO=""
     for _ao in $(auto_backup_scan "$JQ" "$now"); do AUTO="$AUTO\"$(jstr "$_ao")\","; done

@@ -463,6 +463,53 @@ net_transport() {
     *)                           echo other ;;
   esac
 }
+# ---- Scheduled-job runtime constraints (scheduler gates) -------------------
+# A job launched by the scheduler carries its constraints in .gates
+# (require_wifi / require_charging / min_battery) plus .job_id. They were
+# checked once before launch in helper.sh; here they are re-checked for the
+# WHOLE run: as soon as any of them stops holding the running item is
+# interrupted and the batch stops (never continues on mobile data / battery).
+# The job is then put back to "due" (last_run=0) so the next heartbeat fires
+# it again once the constraints hold; apps already snapshotted today are
+# skipped then (batch_skip_done), so a re-run only does what is left.
+# Manual / non-scheduled batches carry no .gates -> GATE_ON=0, no behaviour change.
+gate_setup() {
+  GATE_WIFI="$(jget "$ARGS" '.gates.require_wifi // false')"
+  GATE_CHG="$(jget "$ARGS" '.gates.require_charging // false')"
+  GATE_MIN="$(jget "$ARGS" '.gates.min_battery // empty')"
+  GATE_JOB="$(jget "$ARGS" '.job_id // empty')"
+  case "$GATE_WIFI" in true) GATE_WIFI=1 ;; *) GATE_WIFI=0 ;; esac
+  case "$GATE_CHG" in true) GATE_CHG=1 ;; *) GATE_CHG=0 ;; esac
+  case "$GATE_MIN" in ''|null|*[!0-9]*) GATE_MIN="" ;; esac
+  if [ "$GATE_WIFI" = 1 ] || [ "$GATE_CHG" = 1 ] || [ -n "$GATE_MIN" ]; then GATE_ON=1; else GATE_ON=0; fi
+  _GATE_WHY=""
+}
+gate_charging() {
+  _gb="$(dumpsys battery 2>/dev/null)"
+  case "$_gb" in
+    *"AC powered: true"*|*"USB powered: true"*|*"Wireless powered: true"*|*"Dock powered: true"*) return 0 ;;
+  esac
+  case "$(printf '%s' "$_gb" | sed -n 's/.*status: \([0-9][0-9]*\).*/\1/p' | head -1)" in 2|5) return 0 ;; esac
+  return 1
+}
+gate_batt_level() {
+  _gl="$(dumpsys battery 2>/dev/null | sed -n 's/.*level: \([0-9][0-9]*\).*/\1/p' | head -1)"
+  case "$_gl" in ''|*[!0-9]*) printf '100' ;; *) printf '%s' "$_gl" ;; esac
+}
+gate_why() {   # prints the first violated constraint (wifi|charging|battery), empty = all hold
+  [ "${GATE_ON:-0}" = 1 ] || return 0
+  if [ "$GATE_WIFI" = 1 ] && [ "$(net_transport)" != wifi ]; then printf wifi; return 0; fi
+  if [ "$GATE_CHG" = 1 ] && ! gate_charging; then printf charging; return 0; fi
+  if [ -n "$GATE_MIN" ] && [ "$(gate_batt_level)" -lt "$GATE_MIN" ]; then printf battery; return 0; fi
+  return 0
+}
+gate_rearm_job() {   # put the scheduler job back to "due" so the next tick retries it
+  [ -n "${GATE_JOB:-}" ] || return 0
+  _gjf="$STATE/jobs/$GATE_JOB.json"
+  [ -f "$_gjf" ] || return 0
+  "$JQ" '.last_run=0' "$_gjf" > "$_gjf.tmp" 2>/dev/null && mv "$_gjf.tmp" "$_gjf" && chmod 600 "$_gjf" \
+    && audit "scheduler gate: job $GATE_JOB re-armed (last_run=0), retries when constraints hold"
+}
 # net_guard: enforce the user's network_policy before a cloud transfer. On a
 # violation it finishes the op with ERR_NET_POLICY and returns 1 (caller: || return).
 net_guard() {
@@ -1378,7 +1425,11 @@ do_snapshot() {
   # Data read is saved + restorable, so rc 3 is success-with-warning, not ERR_RESTIC (which would wrongly
   # tell the user nothing was backed up).
   if { [ $rc -eq 0 ] || [ $rc -eq 3 ]; } && [ "$VERIFY" != false ]; then
-    exec_ns "$RESTIC" -r "$DREPO" check --read-data-subset=5% >/dev/null 2>&1 || { finish false ERR_VERIFY; return; }
+    # DeepDarkV local patch: plain structural check only (index + trees). The old
+    # --read-data-subset=5% downloaded 5% of the WHOLE repository (21+ GiB) after
+    # EVERY app backup (~1 GiB per app on a snapshot repo); data read-back checks
+    # are done manually with `restic check --read-data-subset=...` instead.
+    exec_ns "$RESTIC" -r "$DREPO" check >/dev/null 2>&1 || { finish false ERR_VERIFY; return; }
   fi
   if [ $rc -eq 0 ] || [ $rc -eq 3 ]; then
     _w=""; [ $rc -eq 3 ] && _w=" (rc3: some files unreadable, snapshot still saved)"
@@ -3681,6 +3732,24 @@ do_keystore_safeguard_restore() {
 # whole process tree (tar/zstd/...) are killed and the app is recorded ERR_TIMEOUT, then the
 # batch moves on. Budget via config .batch_app_timeout (default 1800s, generous for a big app);
 # 0 disables the watchdog.
+descendants_of() {   # <pid>: print every descendant pid (depth-first)
+  for _dp in /proc/[0-9]*; do
+    [ -r "$_dp/status" ] || continue
+    if [ "$(grep -E '^PPid:' "$_dp/status" 2>/dev/null | cut -f2)" = "$1" ]; then
+      printf '%s\n' "${_dp##*/}"
+      descendants_of "${_dp##*/}"
+    fi
+  done
+}
+_stop_tree_soft() {   # <pid>: SIGINT children-first so restic aborts cleanly and drops its lock
+  for _sp in /proc/[0-9]*; do
+    [ -r "$_sp/status" ] || continue
+    if [ "$(grep -E '^PPid:' "$_sp/status" 2>/dev/null | cut -f2)" = "$1" ]; then
+      _stop_tree_soft "${_sp##*/}"
+    fi
+  done
+  kill -INT "$1" 2>/dev/null
+}
 _killtree() {   # <pid>: kill a pid and every descendant, children first (/proc-walked; no awk/pgrep -P)
   for _ktp in /proc/[0-9]*; do
     [ -r "$_ktp/status" ] || continue
@@ -3694,9 +3763,33 @@ _xfer_one() {   # batch phase 2 item: transfer the queued local backup (finish()
 }
 _run_item() {   # <fn> <rcf> <label>: run fn (backup|restore) in a background subshell; result -> rcf
   : > "$2"
-  ( LAST_OK=false; LAST_CODE=ERR_UNKNOWN; "$1"; printf '%s %s' "$LAST_OK" "$LAST_CODE" > "$2" ) &
+  # DeepDarkV local patch: trap INT in the subshell so its children (restic, rclone,
+  # tar...) keep the DEFAULT SIGINT disposition instead of SIG_IGN (POSIX makes
+  # async commands ignore INT). A scheduler-gate stop then interrupts restic
+  # cleanly and it releases its repo lock itself.
+  ( trap 'exit 130' INT; LAST_OK=false; LAST_CODE=ERR_UNKNOWN; "$1"; printf '%s %s' "$LAST_OK" "$LAST_CODE" > "$2" ) &
   _rip=$!; _rit=0
   while kill -0 "$_rip" 2>/dev/null; do
+    if [ "${GATE_ON:-0}" = 1 ]; then
+      _rgw="$(gate_why)"
+      if [ -n "$_rgw" ]; then
+        _GATE_WHY="$_rgw"
+        audit "batch: constraint '$_rgw' no longer met, stopping current item $3"
+        _gkid="$(descendants_of "$_rip")"
+        _stop_tree_soft "$_rip"
+        _gsw=0
+        while [ "$_gsw" -lt 15 ]; do
+          _gany=0
+          for _gk in $_gkid; do kill -0 "$_gk" 2>/dev/null && { _gany=1; break; }; done
+          [ "$_gany" = 1 ] || break
+          sleep 1; _gsw=$((_gsw + 1))
+        done
+        for _gk in $_gkid; do kill -0 "$_gk" 2>/dev/null && kill -9 "$_gk" 2>/dev/null; done
+        kill -9 "$_rip" 2>/dev/null
+        printf 'false ERR_GATE' > "$2"
+        break
+      fi
+    fi
     [ "${_BTO:-0}" -gt 0 ] && [ "$_rit" -ge "$_BTO" ] && {
       audit "batch: $3 exceeded ${_BTO}s, killing its process tree and skipping"
       _killtree "$_rip"; printf 'false ERR_TIMEOUT' > "$2"; break; }
@@ -3818,6 +3911,9 @@ backup_batch() {
   # scheduled/auto batches carry .keep: prune each app to <keep> finished backups (helper.sh
   # prune) only after ITS backup succeeded, so a failed run never costs an older good backup.
   _bkeep="$(jget "$_base" '.keep // empty')"; case "$_bkeep" in *[!0-9]*) _bkeep="" ;; esac
+  # DeepDarkV local patch: scheduler constraints are enforced for the WHOLE run
+  _gate_stop=0; _GATE_WHY=""
+  MODE_B="$(jget "$_base" '.mode // "full"')"
   # Pre-run space check: a batch to LOCAL storage keeps every app's archive, so a big
   # run can fill the disk partway and end with a bare partial deep in. For a local destination,
   # sum the uncompressed app data (data + data_de, the always-present core footprint) up front;
@@ -3827,6 +3923,8 @@ backup_batch() {
   # case (the per-app guard still refuses apps that truly do not fit). Toggle .space_preflight
   # (default on). Skipped for streaming remotes (each app is sent out, one app's temp space only).
   resolve_dest
+  # DeepDarkV local patch: apps already snapshotted today (resume after a gate stop)
+  if [ "${GATE_ON:-0}" = 1 ] && [ "$MODE_B" = snapshot ] && [ -n "${GATE_JOB:-}" ]; then batch_skip_done; fi
   if [ "$DTYPE" = local ] && [ "$(cfg .space_preflight)" != false ]; then
     _pfneed=0
     while IFS= read -r _pfp; do
@@ -3852,15 +3950,28 @@ backup_batch() {
   # a tiny status file. The failure codes are tallied so the finished result NAMES why apps
   # failed instead of a blind partial.
   _ema=0; BATCH_ETA=""
+  # DeepDarkV local patch: scheduler constraints must hold for the whole run
+  if [ "${GATE_ON:-0}" = 1 ]; then
+    _gw0="$(gate_why)"
+    if [ -n "$_gw0" ]; then _GATE_WHY="$_gw0"; _gate_stop=1; audit "batch: constraint '$_gw0' not met at start, stopping"; fi
+  fi
+  if [ "$_gate_stop" != 1 ]; then
   while IFS= read -r _p <&3; do
     [ -n "$_p" ] || continue
+    if [ -s "$_donef" ] && grep -qxF -- "$_p" "$_donef"; then _bskip=$((_bskip + 1)); continue; fi
+    if [ "${GATE_ON:-0}" = 1 ]; then
+      _gw="$(gate_why)"
+      if [ -n "$_gw" ]; then _GATE_WHY="$_gw"; _gate_stop=1; audit "batch: constraint '$_gw' no longer met, stopping before $_p"; break; fi
+    fi
     BATCH_I=$((BATCH_I + 1)); BATCH_CUR="$_p"; _t0="$(date +%s)"
     ARGS="$("$JQ" -nc --argjson b "$_base" --arg p "$_p" '$b + {package:$p} | del(.packages)')"
     thermal_pace
     _run_item backup "$_rcf" "$_p"; _read_rc "$_rcf"
+    if [ "$_lcode" = ERR_GATE ]; then _gate_stop=1; break; fi
     if [ "$_lok" != true ] && _transient_code "$_lcode"; then
       audit "batch: $_p failed $_lcode, retrying once"
       _run_item backup "$_rcf" "$_p"; _read_rc "$_rcf"
+      if [ "$_lcode" = ERR_GATE ]; then _gate_stop=1; break; fi
     fi
     _batch_eta "$(( $(date +%s) - _t0 ))"
     if [ "$_lok" = true ]; then _bok=$((_bok + 1))
@@ -3869,11 +3980,12 @@ backup_batch() {
     [ "$_lok" = true ] && [ -n "$_bkeep" ] && "$MODDIR/scripts/helper.sh" prune \
       "$("$JQ" -nc --arg p "$_p" --argjson u "$_bu" --argjson k "$_bkeep" '{package:$p,user:$u,keep:$k}' | base64 | tr -d '\n')" >/dev/null 2>&1
   done 3< "$_lst"
+  fi
   # DeepDarkV fork, phase 2: with .local_copy on, every app above was built and verified locally
   # and its transfer was deferred (batch_defer_transfer). Ship the queued backups now. A transfer
   # failure keeps the local copy (already safe) but still counts the app as failed, as before.
   _btq="$STATE/staging/btq.$OPID"
-  if [ -s "$_btq" ]; then
+  if [ "$_gate_stop" != 1 ] && [ -s "$_btq" ]; then
     ARGS="$_base"; resolve_dest
     VERIFY="$(jget "$ARGS" '.verify')"; { [ -z "$VERIFY" ] || [ "$VERIFY" = null ]; } && VERIFY="$(cfg .verify)"
     case "$VERIFY" in true|false) ;; *) VERIFY=true ;; esac
@@ -3886,12 +3998,18 @@ backup_batch() {
       [ -n "$_qp" ] || continue
       BATCH_I=$((BATCH_I + 1)); BATCH_CUR="$_qp"; _t0="$(date +%s)"
       PKG="$_qp"; DEST="$_qd"; TS="$_qts"; VC="$_qvc"
+      if [ "${GATE_ON:-0}" = 1 ]; then
+        _gw="$(gate_why)"
+        if [ -n "$_gw" ]; then _GATE_WHY="$_gw"; _gate_stop=1; audit "batch: constraint '$_gw' no longer met, stopping before transfer $_qp"; break; fi
+      fi
       thermal_pace
       audit "transfer start $_qp"
       _run_item _xfer_one "$_rcf" "$_qp"; _read_rc "$_rcf"
+      if [ "$_lcode" = ERR_GATE ]; then _gate_stop=1; break; fi
       if [ "$_lok" != true ] && _transient_code "$_lcode"; then
         audit "batch: transfer $_qp failed $_lcode, retrying once"
         _run_item _xfer_one "$_rcf" "$_qp"; _read_rc "$_rcf"
+        if [ "$_lcode" = ERR_GATE ]; then _gate_stop=1; break; fi
       fi
       _batch_eta "$(( $(date +%s) - _t0 ))"
       if [ "$_lok" = true ]; then
@@ -3905,6 +4023,7 @@ backup_batch() {
     BATCH_N="$_bN0"; BATCH_I="$_bN0"; BATCH_CUR=""
     rm -f "$_btq"
   fi
+  if [ "$_gate_stop" = 1 ]; then batch_gate_finish; return; fi
   rm -f "$_lst" "$_rcf"; ARGS="$_base"; IN_BATCH=0
   _bfails="$(printf '%s\n' $_bcodes | "$JQ" -R -s -c 'split("\n")|map(select(length>0))|group_by(.)|map({key:.[0],value:length})|from_entries' 2>/dev/null)"
   case "$_bfails" in ''|null) _bfails='{}' ;; esac
@@ -3914,6 +4033,42 @@ backup_batch() {
   _bfree="$(fs_free "$(backups_dir "$_bu")" 2>/dev/null)"; case "$_bfree" in ''|*[!0-9]*) _bfree=0 ;; esac
   audit "batch backup done: $_bok ok, $_bfail failed, fails=$_bfails failed=$_bfailed free=$_bfree"
   batch_finish "$_bok" "$BATCH_N" "$_bfail" "$_bfails" "$_bfree" "$_bfailed" "$_bskip"; }
+# DeepDarkV local patch - scheduler-gate resume helpers ----------------------
+# batch_skip_done: list the apps that already have a snapshot from today (local
+# calendar day) into $STATE/staging/done.<opid>; a job that was stopped by a
+# scheduler constraint and is re-fired later skips them, so the resumed run
+# only does what is left and never duplicates snapshots/uploads.
+batch_skip_done() {
+  _donef="$STATE/staging/done.$OPID"; : > "$_donef"
+  [ "${MODE_B:-}" = snapshot ] || return 0
+  [ -n "${GATE_JOB:-}" ] || return 0
+  [ -n "${DREPO:-}" ] || return 0
+  export RESTIC_PASSWORD_FILE="$SECRETS/creds/$DESTID.pass"
+  mkdir -p "$STATE/cache"; export XDG_CACHE_HOME="$STATE/cache"
+  _hh="$(date +%H)"; _hh="${_hh#0}"; _mm="$(date +%M)"; _mm="${_mm#0}"; _ss="$(date +%S)"; _ss="${_ss#0}"
+  _sod=$(( ${_hh:-0} * 3600 + ${_mm:-0} * 60 + ${_ss:-0} ))
+  _mid="$(date -u -d "@$(( $(date +%s) - _sod ))" +%Y-%m-%dT%H:%M:%S 2>/dev/null)"
+  [ -n "$_mid" ] || return 0
+  exec_ns "$RESTIC" -r "$DREPO" snapshots --json --no-lock 2>/dev/null \
+    | "$JQ" -r --arg mid "$_mid" '.[] | select((.time[0:19]) >= $mid) | (.tags // [])[] | select(. != "vdbackup")' 2>/dev/null \
+    | sort -u > "$_donef"
+}
+batch_unlock_repo() {   # best-effort: clear any restic lock left by a hard-stopped item
+  [ "${MODE_B:-}" = snapshot ] || return 0
+  [ -n "${DREPO:-}" ] || return 0
+  export RESTIC_PASSWORD_FILE="$SECRETS/creds/$DESTID.pass"
+  mkdir -p "$STATE/cache"; export XDG_CACHE_HOME="$STATE/cache"
+  exec_ns "$RESTIC" -r "$DREPO" unlock >/dev/null 2>&1
+}
+batch_gate_finish() {   # terminal state for a batch stopped by a scheduler constraint
+  rm -f "$_lst" "$_rcf" "$_donef" "$STATE/staging/btq.$OPID" 2>/dev/null
+  ARGS="$_base"; IN_BATCH=0
+  batch_unlock_repo
+  gate_rearm_job
+  audit "batch stopped by scheduler constraint (${_GATE_WHY:-gate}): $_bok ok, $_bfail failed, $_bskip skipped so far"
+  printf '{"opid":"%s","percent":100,"phase":"finished","done":true,"ok":false,"code":"ERR_GATE","n":%s,"of":%s,"skipped":%s,"fails":{},"failed":[],"gate":"%s"}\n' \
+    "$OPID" "$_bok" "$BATCH_N" "$_bskip" "$(jstr "${_GATE_WHY:-gate}")" | put_prog
+}
 restore_batch() {
   _lst="$STATE/staging/batch.$OPID"; _rcf="$STATE/staging/batchrc.$OPID"; mkdir -p "$STATE/staging"
   jget "$ARGS" '.refs[]?' > "$_lst"
@@ -4221,6 +4376,8 @@ $_dp/vdbackup"
   audit "integrity sweep: checked=$_chk ok=$_okc"
   finish true ERR_NONE
 }
+# DeepDarkV local patch: load scheduler constraints passed in .gates
+gate_setup 2>/dev/null || { GATE_ON=0; _GATE_WHY=""; }
 case "$VERB" in backup|backup-batch|restore|restore-batch|import|special-backup|special-restore|cloud-fetch|path-backup|path-restore|config-export|config-import|telegram-pull|rclone-pull|gdrive-pull) prog 2 preparing "" ;; esac
 case "$VERB" in
   backup)          backup ;;

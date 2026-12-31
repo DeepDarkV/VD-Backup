@@ -102,3 +102,23 @@ exists answers `{"reachable":true}` as before; any other failure still goes thro
 The WebUI shows the result in its own alert dialog (`modalAlert`): `dest_ok` ("reachable") or, when it
 was just initialized, `dest_ok_init` ("repository was not initialized; initialized it now - reachable").
 (The toast used first does not show in the WebUI webview.)
+
+## 6. Scheduler constraints enforced for the whole run + plain restic check (ddv7)
+
+- `helper.sh` now passes each scheduled job's constraints to the worker with the batch args
+  (`.gates={require_wifi,require_charging,min_battery}`, `.job_id`), and stamps `last_run`
+  *before* the worker starts (no race with a worker re-arming the job).
+- `worker.sh` `backup_batch` re-checks the constraints for the whole run: before each app and
+  every 5 s while an item runs (`gate_why`). If any stops holding (Wi-Fi gone, charger unplugged,
+  battery below min_battery) the running item is interrupted cleanly (SIGINT tree — the item
+  subshell traps INT so restic really gets it, waits up to 15 s, then SIGKILL; a best-effort
+  `restic unlock` runs afterwards) and the batch stops with `ERR_GATE`, never continuing on
+  mobile data or battery. The job is re-armed (`last_run=0`) so the next scheduler tick re-fires
+  it once the constraints hold again; on that re-run apps that already have a snapshot from the
+  current local day are skipped (`batch_skip_done`), so only what is left is done.
+  Manual / non-scheduled batches have no `.gates` → unchanged.
+- Snapshot verify: `restic check --read-data-subset=5%` → plain `restic check`. The old flag
+  downloaded 5 % of the WHOLE repo (~1 GiB on a 21 GiB repo) after EVERY app backup; the plain
+  check (index + trees, no data read) is still run after each snapshot, data read-back can be
+  done manually.
+
