@@ -122,3 +122,18 @@ was just initialized, `dest_ok_init` ("repository was not initialized; initializ
   check (index + trees, no data read) is still run after each snapshot, data read-back can be
   done manually.
 
+## 7. Self-hosted VDLU feed on our own fork (v1.30-ddv7)
+
+- The feed (`manifest.json` + `blobs/`) is published on the `vdlu-feed` orphan branch of this fork
+  (`DeepDarkV/VD-Backup`) and fetched from
+  `https://raw.githubusercontent.com/DeepDarkV/VD-Backup/vdlu-feed` (the repo is public so the device
+  can fetch it anonymously; the feed carries only the module tree of the tagged release).
+- Signing: ed25519 key `ddv-feed`, public half embarked raw (32 B) as `module/vdlu/keyring/ddv-feed.pub`.
+  The private key is kept off the repo and off every device. `module/vdlu/config.default` now carries
+  `source=https://raw.githubusercontent.com/DeepDarkV/VD-Backup/vdlu-feed` and `key_id=ddv-feed`; the
+  upstream `vd-2026.pub` stays in the keyring, but only `ddv-feed` is allowed to sign a module update
+  (key_id allowlist).
+- Feed build: `producer/vdlu-pack module/ out vdbackup <versionCode> --version-name <name> --channel stable`
+  then `producer/vdlu-sign out/manifest.json ddv-feed.pem ddv-feed`; publish `out/{manifest.json,blobs/,manifests/}`
+  to the `vdlu-feed` branch.
+
